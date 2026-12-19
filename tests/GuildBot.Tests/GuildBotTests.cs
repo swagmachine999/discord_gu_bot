@@ -91,23 +91,25 @@ public sealed class StateTests
     }
 
     [Fact]
-    public void DungeonLevelsMustBeWithinTheSelectedDungeonRange()
+    public void DungeonLevelsRequireMinimumLevelAndAllowHigherLevels()
     {
         foreach (var dungeon in Catalog.Dungeons)
         {
             Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min);
             Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Max);
+            Catalog.ValidateDungeonLevel(dungeon.Id, 60);
             Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min - 1));
-            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Max + 1));
+            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, 61));
         }
 
         var error = Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(1, 8));
-        Assert.Contains("13–18", error.Message);
+        Assert.Contains("от 13 до 60", error.Message);
         Assert.Contains("8", error.Message);
+        Catalog.ValidateDungeonLevel(1, 19);
     }
 
     [Fact]
-    public void ApplicationsOutsideDungeonRangeCannotBeAddedOrAccepted()
+    public void ApplicationsBelowDungeonMinimumCannotBeAddedOrAccepted()
     {
         var group = Group();
         group.DungeonId = 1;
@@ -122,6 +124,13 @@ public sealed class StateTests
         Assert.Single(group.Members);
         group.Decide(10, 1, false);
         Assert.Equal(ApplicationStatus.Rejected, application.Status);
+
+        var higherLevelApplication = Application(3, CombatRole.Healer, 11);
+        higherLevelApplication.Level = 19;
+        group.Apply(higherLevelApplication);
+        group.Decide(11, 1, true);
+        Assert.Equal(ApplicationStatus.Accepted, higherLevelApplication.Status);
+        Assert.Contains(group.Members, m => m.UserId == 3 && m.Level == 19);
     }
 
     private static DungeonGroup Group() => new()

@@ -28,8 +28,8 @@ public static class Catalog
     {
         var dungeon = Dungeons.SingleOrDefault(d => d.Id == dungeonId)
             ?? throw new ArgumentException("Выберите подземелье из списка.");
-        if (level < dungeon.Min || level > dungeon.Max)
-            throw new ArgumentException($"Для подземелья «{dungeon.Name}» требуется уровень {dungeon.Min}–{dungeon.Max}. Указан уровень {level}.");
+        if (level < dungeon.Min || level > 60)
+            throw new ArgumentException($"Для подземелья «{dungeon.Name}» требуется уровень от {dungeon.Min} до 60. Указан уровень {level}.");
     }
 
     public static void ValidateCharacter(int level, string characterClass, string specialization)
