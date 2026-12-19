@@ -90,9 +90,43 @@ public sealed class StateTests
         Assert.Throws<ArgumentException>(() => Catalog.ValidateCharacter(40, "Неизвестный", "Оружие"));
     }
 
+    [Fact]
+    public void DungeonLevelsMustBeWithinTheSelectedDungeonRange()
+    {
+        foreach (var dungeon in Catalog.Dungeons)
+        {
+            Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min);
+            Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Max);
+            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min - 1));
+            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Max + 1));
+        }
+
+        var error = Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(1, 8));
+        Assert.Contains("13–18", error.Message);
+        Assert.Contains("8", error.Message);
+    }
+
+    [Fact]
+    public void ApplicationsOutsideDungeonRangeCannotBeAddedOrAccepted()
+    {
+        var group = Group();
+        group.DungeonId = 1;
+        var application = Application(2, CombatRole.Healer, 10);
+        application.Level = 8;
+        Assert.Throws<ArgumentException>(() => group.Apply(application));
+        Assert.Empty(group.Applications);
+
+        group.Applications.Add(application);
+        Assert.Throws<ArgumentException>(() => group.Decide(10, 1, true));
+        Assert.Equal(ApplicationStatus.Pending, application.Status);
+        Assert.Single(group.Members);
+        group.Decide(10, 1, false);
+        Assert.Equal(ApplicationStatus.Rejected, application.Status);
+    }
+
     private static DungeonGroup Group() => new()
     {
-        LeaderId = 1, LeaderNick = "Лидер", Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
+        LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
     };
     private static GroupApplication Application(ulong player, CombatRole role, int id) => new()
     {
@@ -124,7 +158,7 @@ public sealed class StorageTests : IAsyncLifetime
             db.Groups.Add(new DungeonGroup
             {
                 LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
-                Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer }]
+                Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer, Level = 13 }]
             });
             await db.SaveChangesAsync();
         }

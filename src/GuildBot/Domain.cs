@@ -116,6 +116,7 @@ public sealed class DungeonGroup
     public void Apply(GroupApplication application)
     {
         CheckOpen();
+        Catalog.ValidateDungeonLevel(DungeonId, application.Level);
         if (Members.Any(m => m.UserId == application.UserId) || Applications.Any(a => a.UserId == application.UserId && a.Status == ApplicationStatus.Pending))
             throw new InvalidOperationException("Вы уже в группе или подавали заявку.");
         if (Available(application.Role) <= 0) throw new InvalidOperationException("Нет свободного места для этой роли.");
@@ -129,6 +130,7 @@ public sealed class DungeonGroup
             ?? throw new InvalidOperationException("Заявка уже рассмотрена.");
         if (accept)
         {
+            Catalog.ValidateDungeonLevel(DungeonId, application.Level);
             if (Available(application.Role) <= 0) throw new InvalidOperationException("Место уже занято.");
             Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, Role = application.Role });
         }

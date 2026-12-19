@@ -276,7 +276,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     private static async Task<DungeonGroup> NewGroupAsync(BotDatabase db, ulong leader, int dungeonId, string nickname, int level, string characterClass, string specialization, CombatRole role)
     {
         DiscordSupport.Require(!await db.Groups.AnyAsync(g => g.LeaderId == leader && g.EndedAt == null), "У вас уже есть активный сбор.");
-        DiscordSupport.Require(Catalog.Dungeons.Any(d => d.Id == dungeonId), "Выберите подземелье из списка.");
+        Catalog.ValidateDungeonLevel(dungeonId, level);
         DiscordSupport.Require(!string.IsNullOrWhiteSpace(nickname), "Укажите игровой ник.");
         var group = new DungeonGroup { LeaderId = leader, LeaderNick = nickname.Trim(), DungeonId = dungeonId, CreatedAt = DateTime.UtcNow };
         group.Members.Add(new GroupMember { UserId = leader, Class = characterClass, Specialization = specialization, Level = level, Role = role });

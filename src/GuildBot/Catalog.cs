@@ -23,6 +23,15 @@ public static class Catalog
         new(34,"Верхняя часть пика Черной горы",59,60)
     ];
     public static string RoleName(CombatRole role) => role switch { CombatRole.Tank => "🛡️ Танк", CombatRole.Healer => "💚 Хил", _ => "⚔️ ДД" };
+
+    public static void ValidateDungeonLevel(int dungeonId, int level)
+    {
+        var dungeon = Dungeons.SingleOrDefault(d => d.Id == dungeonId)
+            ?? throw new ArgumentException("Выберите подземелье из списка.");
+        if (level < dungeon.Min || level > dungeon.Max)
+            throw new ArgumentException($"Для подземелья «{dungeon.Name}» требуется уровень {dungeon.Min}–{dungeon.Max}. Указан уровень {level}.");
+    }
+
     public static void ValidateCharacter(int level, string characterClass, string specialization)
     {
         if (level is < 1 or > 60 || !Classes.Contains(characterClass) || string.IsNullOrWhiteSpace(specialization) || specialization.Length > 60)
