@@ -81,13 +81,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
             if (parts[1] == "entry")
             {
                 DiscordSupport.Require(component.ChannelId == settings.ComplaintsEntryChannelId, "Подайте жалобу в приёмной.");
-                var form = new ModalBuilder().WithTitle("Подать жалобу").WithCustomId("complaint:form:0")
-                    .AddTextInput("Игровой ник нарушителя", "player", maxLength:100, required:true)
-                    .AddTextInput("Дата и примерное время", "incident", maxLength:100, required:true)
-                    .AddTextInput("Пункт Устава (если известен)", "rule", maxLength:100, required:false)
-                    .AddTextInput("Описание происшествия", "description", TextInputStyle.Paragraph, maxLength:1500, required:true)
-                    .AddTextInput("Discord ID нарушителя (если известен)", "accused", maxLength:25, required:false);
-                await component.RespondWithModalAsync(form.Build());
+                await component.RespondWithModalAsync(ComplaintForm.Build());
                 return true;
             }
             RequireReviewer(component);
@@ -123,21 +117,17 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
             if (parts[1] == "form")
             {
                 DiscordSupport.Require(modalSubmission.ChannelId == settings.ComplaintsEntryChannelId, "Подайте жалобу в приёмной.");
-                var account = modalSubmission.ModalText("accused").Trim().TrimStart('<', '@', '!').TrimEnd('>');
-                ulong? accusedId = null;
-                if (account.Length != 0)
-                {
-                    if (!ulong.TryParse(account, out var parsed) || parsed == 0) throw new ArgumentException("Укажите числовой Discord ID или оставьте поле пустым.");
-                    accusedId = parsed;
-                }
+                var (rule, accusedId) = parts[2] == "1"
+                    ? ComplaintForm.ParseDetails(modalSubmission.ModalText("details"))
+                    : (modalSubmission.ModalText("rule"), ComplaintForm.ParseAccusedId(modalSubmission.ModalText("accused")));
                 var entry = new Complaint
                 {
                     ReporterId = modalSubmission.User.Id, AccusedId = accusedId, Player = modalSubmission.ModalText("player"),
-                    Incident = modalSubmission.ModalText("incident"), Rule = modalSubmission.ModalText("rule"),
+                    Incident = modalSubmission.ModalText("incident"), Rule = rule,
                     Description = modalSubmission.ModalText("description"), CreatedAt = DateTime.UtcNow
                 };
-                await SaveNewAsync(db, entry);
-                await modalSubmission.ReplyAsync($"Жалоба №{entry.Id} принята. Добавьте скриншоты или видео командой /доказательство номер:{entry.Id}.");
+                await SaveNewAsync(db, entry, modalSubmission.Data.Attachments ?? Array.Empty<IAttachment>());
+                await modalSubmission.ReplyAsync($"Жалоба №{entry.Id} принята. Прикреплено файлов: {entry.Evidence.Count}. Дополнительные доказательства можно добавить командой /доказательство.");
                 return true;
             }
             RequireReviewer(modalSubmission);
@@ -162,20 +152,31 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
             Player = command.Text("ник"), Incident = command.Text("время"), Rule = command.Text("пункт"),
             Description = command.Text("описание"), CreatedAt = DateTime.UtcNow
         };
-        if (command.Option("доказательство") is IAttachment attachment) complaint.Evidence.Add(await evidenceStore.DownloadAsync(attachment));
-        await SaveNewAsync(db, complaint);
+        var attachments = command.Option("доказательство") is IAttachment attachment ? new[] { attachment } : Array.Empty<IAttachment>();
+        await SaveNewAsync(db, complaint, attachments);
         await command.ReplyAsync($"Жалоба №{complaint.Id} принята. Дополнительные файлы можно добавить командой /доказательство.");
     }
 
-    private async Task SaveNewAsync(BotDatabase db, Complaint complaint)
+    private async Task SaveNewAsync(BotDatabase db, Complaint complaint, IReadOnlyCollection<IAttachment> attachments)
     {
         DiscordSupport.Require(!string.IsNullOrWhiteSpace(complaint.Player) && !string.IsNullOrWhiteSpace(complaint.Description) && !string.IsNullOrWhiteSpace(complaint.Incident), "Заполните обязательные поля жалобы.");
         ValidatePrivateChannel(Channel(settings.ComplaintsInboxChannelId));
         ValidatePrivateChannel(Channel(settings.ComplaintsWorkChannelId));
         ValidatePrivateChannel(Channel(settings.ComplaintsArchiveChannelId));
+        DiscordSupport.Require(attachments.Count <= 5, "Допускается до пяти файлов на жалобу.");
         complaint.History.Add(new ComplaintEvent { ActorId = complaint.ReporterId, Status = ComplaintStatus.New, CreatedAt = DateTime.UtcNow, Note = "Жалоба подана" });
-        db.Complaints.Add(complaint);
-        await db.SaveChangesAsync();
+        try
+        {
+            foreach (var attachment in attachments)
+                complaint.Evidence.Add(await evidenceStore.DownloadAsync(attachment));
+            db.Complaints.Add(complaint);
+            await db.SaveChangesAsync();
+        }
+        catch
+        {
+            foreach (var evidence in complaint.Evidence) evidenceStore.Delete(evidence);
+            throw;
+        }
         await PublishAsync(db, complaint);
     }
 

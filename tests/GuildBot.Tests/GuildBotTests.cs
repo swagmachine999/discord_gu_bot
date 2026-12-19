@@ -1,3 +1,4 @@
+using Discord;
 using Discord.WebSocket;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -6,6 +7,31 @@ namespace GuildBot.Tests;
 
 public sealed class StateTests
 {
+    [Fact]
+    public void ComplaintFormAllowsOptionalImageAndVideoAttachments()
+    {
+        var form = ComplaintForm.Build();
+        Assert.Equal(5, form.Component.Components.Count);
+        var fields = form.Component.Components.OfType<LabelComponent>().Select(label => label.Component).ToList();
+        var upload = Assert.Single(fields.OfType<FileUploadComponent>());
+        Assert.Equal("evidence", upload.CustomId);
+        Assert.False(upload.IsRequired);
+        Assert.Equal(0, upload.MinValues);
+        Assert.Equal(5, upload.MaxValues);
+        Assert.Equal(new[] { "image", "video" }, upload.FileTypes);
+        Assert.Equal(4, fields.OfType<TextInputComponent>().Count());
+    }
+
+    [Fact]
+    public void ComplaintFormPreservesOptionalRuleAndDiscordId()
+    {
+        Assert.Equal(("", (ulong?)null), ComplaintForm.ParseDetails(""));
+        Assert.Equal(("1.2", (ulong?)null), ComplaintForm.ParseDetails("1.2"));
+        Assert.Equal(("", (ulong?)123456789012345678), ComplaintForm.ParseDetails("123456789012345678"));
+        Assert.Equal(("1.2", (ulong?)123456789012345678), ComplaintForm.ParseDetails("1.2 / <@123456789012345678>"));
+        Assert.Throws<ArgumentException>(() => ComplaintForm.ParseDetails("1.2 / неизвестно"));
+    }
+
     [Fact]
     public void ComplaintRequiresAssignedReviewer()
     {
