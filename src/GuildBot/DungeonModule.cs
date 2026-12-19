@@ -188,14 +188,21 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             case "accept":
             case "reject":
                 var applicationId = int.Parse(segments[3]);
+                current.RequireLeader(component.User.Id);
+                var applicant = current.Applications.SingleOrDefault(a => a.Id == applicationId)
+                    ?? throw new InvalidOperationException("Заявка не найдена.");
+                if (applicant.Status != ApplicationStatus.Pending || current.EndedAt != null || current.Started)
+                {
+                    await UpdateDecisionCardAsync(component, applicant.Status);
+                    break;
+                }
                 current.Decide(applicationId, component.User.Id, action == "accept");
-                var applicant = current.Applications.Single(a => a.Id == applicationId);
                 await context.SaveChangesAsync();
+                await UpdateDecisionCardAsync(component, applicant.Status);
                 await DiscordSupport.NotifyAsync(client, applicant.UserId, action == "accept" ? $"Ваша заявка принята. Игровой ник лидера: **{current.LeaderNick}**. Карточка: https://discord.com/channels/{settings.GuildId}/{settings.DungeonChannelId}/{current.MessageId}" : "Заявка отклонена лидером группы.");
                 if (current.Full) await StartAsync(context, current);
                 else await UpdateRoomAccessAsync(current);
                 await PublishAsync(context, current);
-                await component.ReplyAsync("Заявка рассмотрена.");
                 break;
             case "withdraw":
                 var own = current.Applications.SingleOrDefault(a => a.UserId == component.User.Id && a.Status == ApplicationStatus.Pending);
@@ -294,6 +301,31 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
 
     private static string ApplicationText(GroupApplication application) =>
         $"👤 <@{application.UserId}>\nУровень: {application.Level}\nКласс: {application.Class}\nСпециализация: {application.Specialization}\nРоль: {Catalog.RoleName(application.Role)}";
+
+    private static async Task UpdateDecisionCardAsync(SocketMessageComponent component, ApplicationStatus status)
+    {
+        var result = status switch
+        {
+            ApplicationStatus.Accepted => "✅ Заявка принята",
+            ApplicationStatus.Rejected => "❌ Заявка отклонена",
+            ApplicationStatus.Withdrawn => "↩️ Заявка отозвана",
+            _ => "⚫ Сбор закрыт"
+        };
+        try
+        {
+            await component.ModifyOriginalResponseAsync(message =>
+            {
+                message.Content = $"{component.Message.Content}\n\n**{result}**";
+                message.Components = new ComponentBuilder().Build();
+                message.AllowedMentions = AllowedMentions.None;
+            });
+        }
+        catch (Discord.Net.HttpException)
+        {
+            await component.ReplyAsync(result);
+        }
+    }
+
     private static MessageComponent ApplicationButtons(int groupId, int applicationId) => new ComponentBuilder()
         .WithButton("Принять", $"dungeon:accept:{groupId}:{applicationId}", ButtonStyle.Success)
         .WithButton("Отклонить", $"dungeon:reject:{groupId}:{applicationId}", ButtonStyle.Danger).Build();
