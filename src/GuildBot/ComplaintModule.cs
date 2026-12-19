@@ -250,7 +250,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
         var previousChannel = complaint.ChannelId;
         var previousMessage = complaint.MessageId;
         var message = await channel.SendMessageAsync(complaint.Status == ComplaintStatus.New ? $"<@&{settings.ReviewerRoleId}>" : "", embed:embed.Build(), components:buttons.Build(),
-            allowedMentions:complaint.Status == ComplaintStatus.New ? new AllowedMentions(AllowedMentionTypes.Roles) { RoleIds = [settings.ReviewerRoleId] } : AllowedMentions.None);
+            allowedMentions:complaint.Status == ComplaintStatus.New ? new AllowedMentions { RoleIds = [settings.ReviewerRoleId] } : AllowedMentions.None);
         complaint.ChannelId = channelId;
         complaint.MessageId = message.Id;
         await db.SaveChangesAsync();
