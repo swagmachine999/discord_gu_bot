@@ -12,7 +12,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
     {
         var token = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN");
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("Установите DISCORD_BOT_TOKEN.");
-        client.Log += message => { logger.LogInformation("{Message}", message.Message); return Task.CompletedTask; };
+        client.Log += LogDiscordAsync;
         client.Ready += ReadyAsync;
         client.InteractionCreated += interaction => { _ = HandleAsync(interaction); return Task.CompletedTask; };
         client.UserVoiceStateUpdated += (user, before, after) =>
@@ -36,6 +36,23 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
             await client.LogoutAsync();
         }
     }
+
+    private Task LogDiscordAsync(LogMessage message)
+    {
+        var level = message.Severity switch
+        {
+            LogSeverity.Critical => LogLevel.Critical,
+            LogSeverity.Error => LogLevel.Error,
+            LogSeverity.Warning => LogLevel.Warning,
+            LogSeverity.Info => LogLevel.Information,
+            LogSeverity.Verbose => LogLevel.Debug,
+            _ => LogLevel.Trace
+        };
+        logger.Log(level, message.Exception, "Discord {Source}: {Message}", message.Source,
+            message.Message ?? message.Exception?.Message ?? "Без дополнительной информации.");
+        return Task.CompletedTask;
+    }
+
     private Task ReadyAsync()
     {
         _ = SerializeAsync(async () =>
