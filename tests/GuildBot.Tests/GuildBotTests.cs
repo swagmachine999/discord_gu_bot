@@ -105,6 +105,41 @@ public sealed class StateTests
     }
 
     [Fact]
+    public void SearchShowsOnlyRecruitingGroupsAndReopensWhenAMemberLeaves()
+    {
+        var group = Group();
+        Assert.True(group.IsRecruiting);
+        foreach (var id in Enumerable.Range(2, 4))
+        {
+            group.Apply(Application((ulong)id, id == 2 ? CombatRole.Healer : CombatRole.Damage, id));
+            group.Decide(id, 1, true);
+        }
+        Assert.False(group.IsRecruiting);
+        group.Started = true;
+        Assert.False(group.IsRecruiting);
+        group.Leave(2);
+        Assert.True(group.IsRecruiting);
+        group.Apply(Application(6, CombatRole.Healer, 6));
+        var closed = group.End(DateTime.UtcNow);
+        Assert.False(group.IsRecruiting);
+        Assert.Single(closed);
+        Assert.Equal(ApplicationStatus.Rejected, closed[0].Status);
+        Assert.Empty(group.End(DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void ClassRolesWorkWithOrWithoutEmoji()
+    {
+        foreach (var characterClass in Catalog.Classes)
+        {
+            Assert.NotEqual(characterClass, Catalog.ClassLabel(characterClass));
+            Assert.Equal(characterClass, Catalog.ClassFromRole(characterClass));
+            Assert.Equal(characterClass, Catalog.ClassFromRole(Catalog.ClassLabel(characterClass)));
+        }
+        Assert.Null(Catalog.ClassFromRole("Гражданин"));
+    }
+
+    [Fact]
     public void CatalogContainsExactlyTheThirtyFourDungeons()
     {
         Assert.Equal(34, Catalog.Dungeons.Length);
@@ -261,7 +296,7 @@ public sealed class StorageTests : IAsyncLifetime
         var factory = new Factory(Options);
         var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
         var commands = modules.SelectMany(m => m.Commands).ToList();
-        Assert.Equal(13, commands.Count);
+        Assert.Equal(14, commands.Count);
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
     }
 

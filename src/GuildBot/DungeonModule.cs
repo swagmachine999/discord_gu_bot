@@ -20,6 +20,8 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             .AddOption("дд2", ApplicationCommandOptionType.User, "Уже есть второй ДД")
             .AddOption("дд3", ApplicationCommandOptionType.User, "Уже есть третий ДД").Build(),
         new SlashCommandBuilder().WithName("подземелья-панель").WithDescription("Опубликовать меню поиска групп").WithDefaultMemberPermissions(GuildPermission.Administrator).Build(),
+        new SlashCommandBuilder().WithName("группа-управление").WithDescription("Открыть управление своими активными группами")
+            .AddOption("номер", ApplicationCommandOptionType.Integer, "Номер группы (необязательно)", minValue:1).Build(),
         new SlashCommandBuilder().WithName("группа-исключить").WithDescription("Исключить участника из своей группы")
             .AddOption("номер", ApplicationCommandOptionType.Integer, "Номер группы", isRequired:true)
             .AddOption("участник", ApplicationCommandOptionType.User, "Участник", isRequired:true).Build(),
@@ -33,6 +35,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             .AddOption(DiscordSupport.LocalizedRoleOption()).Build()
     ];
     private SocketTextChannel Channel => client.GetChannel(settings.DungeonChannelId) as SocketTextChannel ?? throw new InvalidOperationException("Канал подземелий не настроен.");
+    private SocketTextChannel EntryChannel => client.GetChannel(settings.DungeonEntryChannel) as SocketTextChannel ?? throw new InvalidOperationException("Канал создания групп не настроен.");
     private static async Task<DungeonGroup> FindAsync(BotDatabase db, int id) => await db.Groups.Include(g => g.Members).Include(g => g.Applications).SingleOrDefaultAsync(g => g.Id == id) ?? throw new InvalidOperationException("Группа не найдена.");
 
     public async Task<bool> HandleAsync(SocketInteraction interaction)
@@ -45,20 +48,21 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             await autocomplete.RespondAsync(suggestions);
             return true;
         }
-        if (interaction is SocketSlashCommand command && command.CommandName is "группа" or "подземелья-панель" or "группа-исключить" or "группа-передать" or "группа-добавить")
+        if (interaction is SocketSlashCommand command && command.CommandName is "группа" or "подземелья-панель" or "группа-управление" or "группа-исключить" or "группа-передать" or "группа-добавить")
         {
             await command.EnsureDeferredAsync();
             if (command.CommandName == "подземелья-панель")
             {
                 DiscordSupport.Require(DiscordSupport.IsAdmin(command), "Требуются права администратора.");
-                await Channel.SendMessageAsync(embed:new EmbedBuilder().WithTitle("🏰 Поиск подземелий")
-                    .WithDescription("Нажмите «Собрать группу» или подайте заявку к существующему сбору. Лидер лично рассматривает каждого кандидата. Уже собранных товарищей можно указать командой /группа.").WithColor(new Color(0xD4AF37)).Build(),
+                await EntryChannel.SendMessageAsync(embed:new EmbedBuilder().WithTitle("🏰 Собрать группу")
+                    .WithDescription($"Нажмите «Собрать группу», чтобы открыть анкету. Активные сборы: <#{settings.DungeonChannelId}>. Управление своими группами: `/группа-управление`.").WithColor(new Color(0xD4AF37)).Build(),
                     components:new ComponentBuilder().WithButton("Собрать группу", "dungeon:entry", ButtonStyle.Primary).Build());
                 await command.ReplyAsync("Панель опубликована.");
                 return true;
             }
             await using var db = await factory.CreateDbContextAsync();
             if (command.CommandName == "группа") await CreateAsync(command, db);
+            else if (command.CommandName == "группа-управление") await ManageGroupsAsync(command, db);
             else
             {
                 var existing = await FindAsync(db, command.Number("номер"));
@@ -71,7 +75,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
                     existing.AddExisting(command.User.Id, ExistingMember(guildMember, Enum.Parse<CombatRole>(command.Text("роль"))));
                 }
                 await db.SaveChangesAsync();
-                if (existing.Full && existing.EndedAt == null) await StartAsync(db, existing);
+                if (existing.Full && existing.EndedAt == null && !existing.Started) await StartAsync(db, existing);
                 await UpdateRoomAccessAsync(existing);
                 await PublishAsync(db, existing);
                 await command.ReplyAsync("Состав группы обновлён.");
@@ -82,7 +86,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         {
             await createModal.EnsureDeferredAsync();
             var parts = createModal.Data.CustomId.Split(':');
-            DiscordSupport.Require(Registered(createModal) && createModal.ChannelId == settings.DungeonChannelId, "Создавайте группы в канале поиска после регистрации.");
+            DiscordSupport.Require(Registered(createModal) && createModal.ChannelId == settings.DungeonEntryChannel, $"Создавайте группы в <#{settings.DungeonEntryChannel}> после регистрации.");
             if (!int.TryParse(createModal.ModalText("level"), out var level)) throw new ArgumentException("Уровень должен быть числом.");
             var characterClass = Catalog.Classes[int.Parse(parts[3])];
             var specialization = createModal.ModalText("specialization").Trim();
@@ -119,6 +123,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         if (action == "entry")
         {
             DiscordSupport.Require(Registered(component), "Сначала пройдите регистрацию.");
+            DiscordSupport.Require(component.ChannelId == settings.DungeonEntryChannel, $"Панель создания групп находится в <#{settings.DungeonEntryChannel}>.");
             var early = new SelectMenuBuilder().WithCustomId("dungeon:create-dungeon:0").WithPlaceholder("Подземелья 13–38 уровня");
             var late = new SelectMenuBuilder().WithCustomId("dungeon:create-dungeon:1").WithPlaceholder("Подземелья 39–60 уровня");
             foreach (var dungeon in Catalog.Dungeons)
@@ -131,7 +136,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         {
             var dungeonId = int.Parse(component.Data.Values.Single());
             var select = new SelectMenuBuilder().WithCustomId($"dungeon:create-class:{dungeonId}").WithPlaceholder("Выберите класс лидера");
-            for (var i = 0; i < Catalog.Classes.Length; i++) select.AddOption(Catalog.Classes[i], i.ToString());
+            for (var i = 0; i < Catalog.Classes.Length; i++) select.AddOption(Catalog.ClassLabel(Catalog.Classes[i]), i.ToString());
             await component.UpdateAsync(m => { m.Content = "Выберите класс персонажа."; m.Components = new ComponentBuilder().WithSelectMenu(select).Build(); });
             return true;
         }
@@ -155,7 +160,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         {
             DiscordSupport.Require(Registered(component), "Сначала пройдите регистрацию.");
             var select = new SelectMenuBuilder().WithCustomId($"dungeon:class:{id}").WithPlaceholder("Выберите класс");
-            for (var i = 0; i < Catalog.Classes.Length; i++) select.AddOption(Catalog.Classes[i], i.ToString());
+            for (var i = 0; i < Catalog.Classes.Length; i++) select.AddOption(Catalog.ClassLabel(Catalog.Classes[i]), i.ToString());
             await component.RespondAsync("Выберите класс персонажа.", components:new ComponentBuilder().WithSelectMenu(select).Build(), ephemeral:true);
             return true;
         }
@@ -199,7 +204,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
                 current.Decide(applicationId, component.User.Id, action == "accept");
                 await context.SaveChangesAsync();
                 await UpdateDecisionCardAsync(component, applicant.Status);
-                await DiscordSupport.NotifyAsync(client, applicant.UserId, action == "accept" ? $"Ваша заявка принята. Игровой ник лидера: **{current.LeaderNick}**. Карточка: https://discord.com/channels/{settings.GuildId}/{settings.DungeonChannelId}/{current.MessageId}" : "Заявка отклонена лидером группы.");
+                await DiscordSupport.NotifyAsync(client, applicant.UserId, action == "accept" ? $"Ваша заявка принята. Игровой ник лидера: **{current.LeaderNick}**. Управление группой: `/группа-управление` (№{current.Id})." : "Заявка отклонена лидером группы.");
                 if (current.Full) await StartAsync(context, current);
                 else await UpdateRoomAccessAsync(current);
                 await PublishAsync(context, current);
@@ -234,15 +239,16 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             case "start":
                 current.RequireLeader(component.User.Id);
                 DiscordSupport.Require(current.EndedAt == null, "Сбор завершён.");
-                await StartAsync(context, current);
+                if (!current.Started) await StartAsync(context, current);
                 await PublishAsync(context, current);
                 await component.ReplyAsync("Голосовая комната готова.");
                 break;
             case "end":
                 current.RequireLeader(component.User.Id);
-                current.EndedAt ??= DateTime.UtcNow;
+                var closedApplications = current.End(DateTime.UtcNow);
                 await context.SaveChangesAsync();
                 await PublishAsync(context, current);
+                await NotifyRejectedAsync(closedApplications);
                 await component.ReplyAsync("Сбор завершён.");
                 break;
             case "join":
@@ -257,9 +263,33 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
 
     private bool Registered(SocketInteraction interaction) => interaction.User is SocketGuildUser member &&
         (member.GuildPermissions.Administrator || member.Roles.Any(r => r.Id == settings.RegistrationRoleId));
+
+    private async Task ManageGroupsAsync(SocketSlashCommand command, BotDatabase db)
+    {
+        var groups = db.Groups.Include(g => g.Members).Include(g => g.Applications)
+            .Where(g => g.EndedAt == null && g.Members.Any(m => m.UserId == command.User.Id));
+        if (command.Option("номер") != null)
+        {
+            var number = command.Number("номер");
+            groups = groups.Where(g => g.Id == number);
+        }
+        var active = await groups.OrderByDescending(g => g.Id).Take(20).ToListAsync();
+        if (active.Count == 0)
+        {
+            await command.ReplyAsync("У вас нет активных групп.");
+            return;
+        }
+        foreach (var group in active)
+        {
+            var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
+            await command.FollowupAsync($"🏰 {dungeon.Name} · сбор №{group.Id} · {group.Members.Count}/5\nИгровой ник лидера: **{group.LeaderNick}**",
+                components:ManagementButtons(group, command.User.Id), ephemeral:true, allowedMentions:AllowedMentions.None);
+        }
+    }
+
     private async Task CreateAsync(SocketSlashCommand command, BotDatabase db)
     {
-        DiscordSupport.Require(command.ChannelId == settings.DungeonChannelId && Registered(command), "Создавайте группы в канале поиска после регистрации.");
+        DiscordSupport.Require(command.ChannelId == settings.DungeonEntryChannel && Registered(command), $"Создавайте группы в <#{settings.DungeonEntryChannel}> после регистрации.");
         var characterClass = command.Text("класс");
         var specialization = command.Text("специализация").Trim();
         var level = command.Number("уровень");
@@ -277,7 +307,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
 
     private static GroupMember ExistingMember(SocketGuildUser user, CombatRole role) => new()
     {
-        UserId = user.Id, Role = role, Class = user.Roles.Select(r => r.Name).FirstOrDefault(Catalog.Classes.Contains) ?? "Не указан", Specialization = "Не указана"
+        UserId = user.Id, Role = role, Class = user.Roles.Select(r => Catalog.ClassFromRole(r.Name)).FirstOrDefault(c => c != null) ?? "Не указан", Specialization = "Не указана"
     };
 
     private static async Task<DungeonGroup> NewGroupAsync(BotDatabase db, ulong leader, int dungeonId, string nickname, int level, string characterClass, string specialization, CombatRole role)
@@ -294,13 +324,12 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     {
         db.Groups.Add(group);
         await db.SaveChangesAsync();
-        await PublishAsync(db, group);
         if (group.Full) await StartAsync(db, group);
         await PublishAsync(db, group);
     }
 
     private static string ApplicationText(GroupApplication application) =>
-        $"👤 <@{application.UserId}>\nУровень: {application.Level}\nКласс: {application.Class}\nСпециализация: {application.Specialization}\nРоль: {Catalog.RoleName(application.Role)}";
+        $"👤 <@{application.UserId}>\nУровень: {application.Level}\nКласс: {Catalog.ClassLabel(application.Class)}\nСпециализация: {application.Specialization}\nРоль: {Catalog.RoleName(application.Role)}";
 
     private static async Task UpdateDecisionCardAsync(SocketMessageComponent component, ApplicationStatus status)
     {
@@ -329,29 +358,60 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     private static MessageComponent ApplicationButtons(int groupId, int applicationId) => new ComponentBuilder()
         .WithButton("Принять", $"dungeon:accept:{groupId}:{applicationId}", ButtonStyle.Success)
         .WithButton("Отклонить", $"dungeon:reject:{groupId}:{applicationId}", ButtonStyle.Danger).Build();
+
+    private static MessageComponent ManagementButtons(DungeonGroup group, ulong userId)
+    {
+        var buttons = new ComponentBuilder();
+        if (group.VoiceChannelId != 0)
+            buttons.WithButton("Перейти в комнату", $"dungeon:join:{group.Id}", ButtonStyle.Primary);
+        if (userId == group.LeaderId)
+        {
+            if (!group.Started)
+            {
+                buttons.WithButton("Управление заявками", $"dungeon:manage:{group.Id}", ButtonStyle.Secondary);
+                buttons.WithButton("Готовы идти", $"dungeon:start:{group.Id}", ButtonStyle.Success);
+            }
+            buttons.WithButton("Завершить сбор", $"dungeon:end:{group.Id}", ButtonStyle.Danger);
+        }
+        else buttons.WithButton("Покинуть группу", $"dungeon:leave:{group.Id}", ButtonStyle.Secondary);
+        return buttons.Build();
+    }
+
     private async Task PublishAsync(BotDatabase db, DungeonGroup group)
     {
+        if (!group.IsRecruiting)
+        {
+            if (group.MessageId == 0) return;
+            try
+            {
+                if (await Channel.GetMessageAsync(group.MessageId) is IUserMessage oldCard)
+                {
+                    DiscordSupport.Require(oldCard.Author.Id == client.CurrentUser.Id, "Сообщение сбора принадлежит другому пользователю.");
+                    await oldCard.DeleteAsync();
+                }
+            }
+            catch (Discord.Net.HttpException exception) when (exception.HttpCode == System.Net.HttpStatusCode.NotFound) { }
+            group.MessageId = 0;
+            await db.SaveChangesAsync();
+            return;
+        }
         var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
         var embed = new EmbedBuilder().WithTitle($"🏰 {dungeon.Label} · {group.Members.Count}/5 · №{group.Id}")
-            .WithColor(new Color(0xD4AF37)).WithDescription($"Лидер: <@{group.LeaderId}>\nИгровой ник: **{group.LeaderNick}**\n{(group.EndedAt != null ? "⚫ Завершено" : group.Started ? "🟢 Группа готова" : "🟡 Набор")}");
+            .WithColor(new Color(0xD4AF37)).WithDescription($"Лидер: <@{group.LeaderId}>\nИгровой ник: **{group.LeaderNick}**\n🟡 Набор");
         foreach (var role in Enum.GetValues<CombatRole>())
         {
-            var members = group.Members.Where(m => m.Role == role).Select(m => $"<@{m.UserId}> · {m.Class} · {m.Specialization}{(m.Level > 0 ? $" · {m.Level} ур." : "")}").ToList();
+            var members = group.Members.Where(m => m.Role == role).Select(m => $"<@{m.UserId}> · {Catalog.ClassLabel(m.Class)} · {m.Specialization}{(m.Level > 0 ? $" · {m.Level} ур." : "")}").ToList();
             while (members.Count < group.Capacity(role)) members.Add("— Свободно");
             embed.AddField(Catalog.RoleName(role), string.Join("\n", members));
         }
         if (group.VoiceChannelId != 0) embed.AddField("Голосовая комната", $"<#{group.VoiceChannelId}>");
-        var buttons = new ComponentBuilder();
-        if (group.EndedAt == null)
-        {
-            if (!group.Started) buttons.WithButton("Подать заявку", $"dungeon:apply:{group.Id}", ButtonStyle.Primary)
-                .WithButton("Отозвать заявку", $"dungeon:withdraw:{group.Id}", ButtonStyle.Secondary);
-            buttons.WithButton($"Управление заявками ({group.Applications.Count(a => a.Status == ApplicationStatus.Pending)})", $"dungeon:manage:{group.Id}", ButtonStyle.Secondary)
-                .WithButton("Покинуть группу", $"dungeon:leave:{group.Id}", ButtonStyle.Secondary)
-                .WithButton("Готовы идти", $"dungeon:start:{group.Id}", ButtonStyle.Success)
-                .WithButton("Завершить сбор", $"dungeon:end:{group.Id}", ButtonStyle.Danger, row:1);
-            if (group.VoiceChannelId != 0) buttons.WithButton("Перейти в комнату", $"dungeon:join:{group.Id}", ButtonStyle.Primary,row:1);
-        }
+        var buttons = new ComponentBuilder().WithButton("Подать заявку", $"dungeon:apply:{group.Id}", ButtonStyle.Primary)
+            .WithButton("Отозвать заявку", $"dungeon:withdraw:{group.Id}", ButtonStyle.Secondary)
+            .WithButton($"Управление заявками ({group.Applications.Count(a => a.Status == ApplicationStatus.Pending)})", $"dungeon:manage:{group.Id}", ButtonStyle.Secondary)
+            .WithButton("Покинуть группу", $"dungeon:leave:{group.Id}", ButtonStyle.Secondary)
+            .WithButton("Готовы идти", $"dungeon:start:{group.Id}", ButtonStyle.Success)
+            .WithButton("Завершить сбор", $"dungeon:end:{group.Id}", ButtonStyle.Danger, row:1);
+        if (group.VoiceChannelId != 0) buttons.WithButton("Перейти в комнату", $"dungeon:join:{group.Id}", ButtonStyle.Primary,row:1);
         buttons.WithButton("Моя заявка", $"dungeon:status:{group.Id}", ButtonStyle.Secondary, row:1);
         if (group.MessageId != 0 && await Channel.GetMessageAsync(group.MessageId) is IUserMessage message)
         {
@@ -371,6 +431,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             group.Started = true;
             foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
             await db.SaveChangesAsync();
+            await NotifyGroupReadyAsync(group);
             await NotifyRejectedAsync(outstanding);
             return;
         }
@@ -387,9 +448,14 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         group.Started = true;
         foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
         await db.SaveChangesAsync();
-        foreach (var member in group.Members)
-            await DiscordSupport.NotifyAsync(client, member.UserId, $"Группа готова! Лидер в игре: **{group.LeaderNick}**. Голосовая комната: <#{room.Id}>.");
+        await NotifyGroupReadyAsync(group);
         await NotifyRejectedAsync(outstanding);
+    }
+
+    private async Task NotifyGroupReadyAsync(DungeonGroup group)
+    {
+        foreach (var member in group.Members)
+            await DiscordSupport.NotifyAsync(client, member.UserId, $"Группа №{group.Id} готова! Лидер в игре: **{group.LeaderNick}**. Голосовая комната: <#{group.VoiceChannelId}>.", ManagementButtons(group, member.UserId));
     }
 
     private async Task NotifyRejectedAsync(IEnumerable<GroupApplication> applications)
@@ -420,7 +486,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     public async Task ReconcileAsync(bool startup)
     {
         await using var db = await factory.CreateDbContextAsync();
-        var groups = await db.Groups.Include(g => g.Members).Include(g => g.Applications).Where(g => g.EndedAt == null || g.VoiceChannelId != 0).ToListAsync();
+        var groups = await db.Groups.Include(g => g.Members).Include(g => g.Applications).Where(g => g.EndedAt == null || g.VoiceChannelId != 0 || g.MessageId != 0).ToListAsync();
         foreach (var group in groups)
         {
             if (group.VoiceChannelId != 0)
@@ -430,20 +496,23 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
                 {
                     if (room != null) await room.DeleteAsync();
                     group.VoiceChannelId = 0;
-                    group.EndedAt ??= DateTime.UtcNow;
+                    var outstanding = group.End(DateTime.UtcNow);
                     await db.SaveChangesAsync();
-                    await PublishAsync(db, group);
+                    await NotifyRejectedAsync(outstanding);
                 }
             }
             else if (group.EndedAt == null && group.CreatedAt < DateTime.UtcNow.AddHours(-12))
             {
-                group.EndedAt = DateTime.UtcNow;
+                var outstanding = group.End(DateTime.UtcNow);
                 await db.SaveChangesAsync();
-                await PublishAsync(db, group);
+                await NotifyRejectedAsync(outstanding);
             }
-            else if (group.EndedAt == null && (startup || group.Full))
+            if (group.EndedAt == null && group.Full && !group.Started)
             {
-                if (group.Full) await StartAsync(db, group);
+                await StartAsync(db, group);
+            }
+            if (!group.IsRecruiting || startup || group.MessageId == 0)
+            {
                 await PublishAsync(db, group);
             }
         }
@@ -453,6 +522,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     {
         var guild = client.GetGuild(settings.GuildId) ?? throw new InvalidOperationException("Сервер не найден.");
         DiscordSupport.Require(Channel.Guild.Id == guild.Id, "Канал подземелий должен быть на настроенном сервере.");
+        DiscordSupport.Require(EntryChannel.Guild.Id == guild.Id, "Канал создания групп должен быть на настроенном сервере.");
         DiscordSupport.Require(guild.GetCategoryChannel(settings.VoiceCategoryId) != null, "Категория голосовых комнат не найдена.");
         DiscordSupport.Require(guild.GetRole(settings.RegistrationRoleId) != null, "Роль регистрации не найдена.");
     }
@@ -465,8 +535,9 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         if (group == null) return;
         await room.DeleteAsync();
         group.VoiceChannelId = 0;
-        group.EndedAt ??= DateTime.UtcNow;
+        var outstanding = group.End(DateTime.UtcNow);
         await db.SaveChangesAsync();
         await PublishAsync(db, group);
+        await NotifyRejectedAsync(outstanding);
     }
 }

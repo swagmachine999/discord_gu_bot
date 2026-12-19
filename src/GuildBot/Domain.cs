@@ -101,6 +101,7 @@ public sealed class DungeonGroup
     public int Capacity(CombatRole role) => role == CombatRole.Damage ? 3 : 1;
     public int Available(CombatRole role) => Capacity(role) - Members.Count(m => m.Role == role);
     public bool Full => Members.Count == 5;
+    public bool IsRecruiting => EndedAt == null && !Started && !Full;
 
     public void AddExisting(ulong actor, GroupMember member)
     {
@@ -158,6 +159,15 @@ public sealed class DungeonGroup
         LeaderId = memberId;
         LeaderNick = nickname.Trim();
     }
+
+    public GroupApplication[] End(DateTime now)
+    {
+        EndedAt ??= now;
+        var outstanding = Applications.Where(a => a.Status == ApplicationStatus.Pending).ToArray();
+        foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
+        return outstanding;
+    }
+
     public void RequireLeader(ulong actor)
     {
         if (LeaderId != actor) throw new InvalidOperationException("Действие доступно лидеру группы.");
