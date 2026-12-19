@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+.idea/
+TestResults/
+*.user
+*.suo
+*.rsuser
+*.sln.docstates
+
+data/
+appsettings.json
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal

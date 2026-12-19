@@ -1,0 +1,213 @@
+using Discord.WebSocket;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace GuildBot.Tests;
+
+public sealed class StateTests
+{
+    [Fact]
+    public void ComplaintRequiresAssignedReviewer()
+    {
+        var complaint = new Complaint { ReporterId = 1 };
+        complaint.Take(2);
+        Assert.Equal(ComplaintStatus.InProgress, complaint.Status);
+        Assert.Equal(2UL, complaint.ReviewerId);
+        Assert.Throws<InvalidOperationException>(() => complaint.Take(3));
+        Assert.Throws<InvalidOperationException>(() => complaint.Resolve(3, ComplaintStatus.Closed, "решение"));
+        complaint.Resolve(2, ComplaintStatus.Waiting, "нужны сведения");
+        Assert.Null(complaint.ClosedAt);
+        complaint.Resolve(2, ComplaintStatus.Closed, "решение");
+        Assert.True(complaint.IsClosed);
+        Assert.NotNull(complaint.ClosedAt);
+        Assert.Equal(3, complaint.History.Count);
+        Assert.Throws<InvalidOperationException>(() => complaint.Take(2));
+        complaint.Reopen(9);
+        Assert.Equal(ComplaintStatus.New, complaint.Status);
+        Assert.Null(complaint.ReviewerId);
+        Assert.Null(complaint.ClosedAt);
+    }
+
+    [Fact]
+    public void ReassignmentAndRejectionPreserveHistory()
+    {
+        var complaint = new Complaint();
+        complaint.Take(2);
+        complaint.Reassign(9, 3);
+        Assert.Throws<InvalidOperationException>(() => complaint.Resolve(2, ComplaintStatus.Rejected, "нет оснований"));
+        complaint.Resolve(3, ComplaintStatus.Rejected, "нет оснований");
+        Assert.Equal(ComplaintStatus.Rejected, complaint.Status);
+        Assert.Equal(9UL, complaint.History[1].ActorId);
+        Assert.Equal("нет оснований", complaint.Decision);
+    }
+
+    [Fact]
+    public void OnlyLeaderApprovesApplicationsAndCapacityCannotBeExceeded()
+    {
+        var group = Group();
+        group.Apply(Application(2, CombatRole.Healer, 10));
+        group.Apply(Application(3, CombatRole.Healer, 11));
+        Assert.Throws<InvalidOperationException>(() => group.Decide(10, 4, true));
+        Assert.Throws<InvalidOperationException>(() => group.Apply(Application(2, CombatRole.Damage, 12)));
+        group.Decide(10, 1, true);
+        Assert.Throws<InvalidOperationException>(() => group.Decide(11, 1, true));
+        group.Decide(11, 1, false);
+        Assert.Equal(0, group.Available(CombatRole.Healer));
+        Assert.Equal(2, group.Members.Count);
+        Assert.Throws<InvalidOperationException>(() => group.Decide(10, 1, true));
+        group.Leave(2);
+        Assert.Equal(1, group.Available(CombatRole.Healer));
+    }
+
+    [Fact]
+    public void FiveDifferentPlayersFitAndGroupCanBeTransferred()
+    {
+        var group = Group();
+        foreach (var id in Enumerable.Range(2, 4))
+        {
+            group.Apply(Application((ulong)id, id == 2 ? CombatRole.Healer : CombatRole.Damage, id));
+            group.Decide(id, 1, true);
+        }
+        Assert.True(group.Full);
+        Assert.Throws<InvalidOperationException>(() => group.Apply(Application(6, CombatRole.Damage, 6)));
+        group.Transfer(1, 2, "Новыйлидер");
+        Assert.Equal(2UL, group.LeaderId);
+        Assert.Equal("Новыйлидер", group.LeaderNick);
+        Assert.Throws<InvalidOperationException>(() => group.RemoveMember(1, 3));
+        group.RemoveMember(2, 3);
+        Assert.False(group.Full);
+    }
+
+    [Fact]
+    public void CatalogContainsExactlyTheThirtyFourDungeons()
+    {
+        Assert.Equal(34, Catalog.Dungeons.Length);
+        Assert.Equal(34, Catalog.Dungeons.Select(d => d.Id).Distinct().Count());
+        Assert.Equal(34, Catalog.Dungeons.Select(d => d.Name).Distinct().Count());
+        Assert.All(Catalog.Dungeons, d => Assert.InRange(d.Min, 13, d.Max));
+        Assert.Equal(59, Catalog.Dungeons.Single(d => d.Id == 34).Min);
+        Assert.Throws<ArgumentException>(() => Catalog.ValidateCharacter(61, "Воин", "Оружие"));
+        Assert.Throws<ArgumentException>(() => Catalog.ValidateCharacter(40, "Неизвестный", "Оружие"));
+    }
+
+    private static DungeonGroup Group() => new()
+    {
+        LeaderId = 1, LeaderNick = "Лидер", Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
+    };
+    private static GroupApplication Application(ulong player, CombatRole role, int id) => new()
+    {
+        Id = id, UserId = player, Role = role, Class = "Воин", Specialization = "Оружие", Level = 40
+    };
+}
+
+public sealed class StorageTests : IAsyncLifetime
+{
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "guild-bot-tests", Guid.NewGuid().ToString("N"));
+    private DbContextOptions<BotDatabase> Options => new DbContextOptionsBuilder<BotDatabase>().UseSqlite($"Data Source={Path.Combine(_directory, "test.db")};Pooling=False").Options;
+
+    public async Task InitializeAsync()
+    {
+        Directory.CreateDirectory(_directory);
+        await using var db = new BotDatabase(Options);
+        await db.Database.EnsureCreatedAsync();
+    }
+
+    [Fact]
+    public async Task SqlitePersistsComplaintAndGroupRelations()
+    {
+        await using (var db = new BotDatabase(Options))
+        {
+            var complaint = new Complaint { ReporterId = 42, AccusedId = 43, Description = "Описание" };
+            complaint.Take(44);
+            complaint.Evidence.Add(new Evidence { FileName = "test.png", StorageName = Guid.NewGuid().ToString("N") });
+            db.Complaints.Add(complaint);
+            db.Groups.Add(new DungeonGroup
+            {
+                LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
+                Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer }]
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var loaded = new BotDatabase(Options);
+        var complaintReloaded = await loaded.Complaints.Include(c => c.History).Include(c => c.Evidence).SingleAsync();
+        Assert.Equal(44UL, complaintReloaded.ReviewerId);
+        Assert.Single(complaintReloaded.History);
+        Assert.Single(complaintReloaded.Evidence);
+        var group = await loaded.Groups.Include(g => g.Members).Include(g => g.Applications).SingleAsync();
+        Assert.Single(group.Members);
+        Assert.Single(group.Applications);
+        group.Decide(group.Applications[0].Id, 42, true);
+        await loaded.SaveChangesAsync();
+        Assert.Equal(2, group.Members.Count);
+    }
+
+    [Fact]
+    public async Task RetentionRemovesOnlyExpiredDataAndKeepsSevenValidBackups()
+    {
+        var now = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+        var settings = new BotSettings { DataDirectory = _directory };
+        var storage = new EvidenceStore(settings, new NoHttp());
+        var evidenceDirectory = Path.Combine(_directory, "evidence");
+        Directory.CreateDirectory(evidenceDirectory);
+        var expiredName = Guid.NewGuid().ToString("N");
+        var activeName = Guid.NewGuid().ToString("N");
+        await File.WriteAllBytesAsync(Path.Combine(evidenceDirectory, expiredName), [1, 2, 3]);
+        await File.WriteAllBytesAsync(Path.Combine(evidenceDirectory, activeName), [4, 5, 6]);
+        await using (var db = new BotDatabase(Options))
+        {
+            db.Complaints.AddRange(
+                new Complaint { ReporterId = 1, Status = ComplaintStatus.Closed, ClosedAt = now.AddDays(-92), Evidence = [new Evidence { StorageName = expiredName }] },
+                new Complaint { ReporterId = 2, Status = ComplaintStatus.Rejected, ClosedAt = now.AddDays(-182) },
+                new Complaint { ReporterId = 3, Status = ComplaintStatus.InProgress, Evidence = [new Evidence { StorageName = activeName }] });
+            db.Groups.AddRange(new DungeonGroup { LeaderId = 1, EndedAt = now.AddDays(-16) },
+                new DungeonGroup { LeaderId = 2, EndedAt = now.AddDays(-2) }, new DungeonGroup { LeaderId = 3 });
+            await db.SaveChangesAsync();
+        }
+        using var discord = new DiscordSocketClient();
+        using var service = new RetentionService(new Factory(Options), settings, discord, storage, new OperationGate(), NullLogger<RetentionService>.Instance);
+        await service.RunOnceAsync(now);
+        await using (var db = new BotDatabase(Options))
+        {
+            Assert.Equal(2, await db.Complaints.CountAsync());
+            Assert.Equal(2, await db.Groups.CountAsync());
+            Assert.Equal(1, await db.Evidence.CountAsync());
+        }
+        Assert.False(File.Exists(Path.Combine(evidenceDirectory, expiredName)));
+        Assert.True(File.Exists(Path.Combine(evidenceDirectory, activeName)));
+        await service.RunOnceAsync(now);
+        Assert.Single(Directory.GetFiles(Path.Combine(_directory, "backups"), "*.db"));
+        for (var day = 1; day <= 8; day++) await service.RunOnceAsync(now.AddDays(day));
+        var backups = Directory.GetFiles(Path.Combine(_directory, "backups"), "*.db");
+        Assert.Equal(7, backups.Length);
+        var restoredOptions = new DbContextOptionsBuilder<BotDatabase>().UseSqlite($"Data Source={backups.Order().Last()};Pooling=False").Options;
+        await using var restored = new BotDatabase(restoredOptions);
+        Assert.Equal(2, await restored.Complaints.CountAsync());
+    }
+
+    [Fact]
+    public void DiscordCommandDefinitionsAreValid()
+    {
+        using var discord = new DiscordSocketClient();
+        var settings = new BotSettings { DataDirectory = _directory };
+        var factory = new Factory(Options);
+        var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
+        var commands = modules.SelectMany(m => m.Commands).ToList();
+        Assert.Equal(13, commands.Count);
+        Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
+    }
+
+    public Task DisposeAsync()
+    {
+        Directory.Delete(_directory, true);
+        return Task.CompletedTask;
+    }
+
+    private sealed class Factory(DbContextOptions<BotDatabase> options) : IDbContextFactory<BotDatabase>
+    {
+        public BotDatabase CreateDbContext() => new(options);
+    }
+    private sealed class NoHttp : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => throw new InvalidOperationException();
+    }
+}

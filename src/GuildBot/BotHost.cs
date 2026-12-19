@@ -1,0 +1,112 @@
+using Discord;
+using Discord.WebSocket;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace GuildBot;
+
+public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
+{
+    private bool _ready;
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var token = Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN");
+        if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("Установите DISCORD_BOT_TOKEN.");
+        client.Log += message => { logger.LogInformation("{Message}", message.Message); return Task.CompletedTask; };
+        client.Ready += ReadyAsync;
+        client.InteractionCreated += interaction => { _ = HandleAsync(interaction); return Task.CompletedTask; };
+        client.UserVoiceStateUpdated += (user, before, after) =>
+        {
+            if (before.VoiceChannel != null && before.VoiceChannel.Id != after.VoiceChannel?.Id)
+                _ = SerializeAsync(() => dungeon.HandleVoiceLeaveAsync(before.VoiceChannel.Id));
+            return Task.CompletedTask;
+        };
+        await client.LoginAsync(TokenType.Bot, token);
+        await client.StartAsync();
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+                if (_ready && client.ConnectionState == ConnectionState.Connected)
+                    await SerializeAsync(async () => { await dungeon.ReconcileAsync(false); await complaints.ReconcileAsync(); });
+        }
+        finally
+        {
+            await client.StopAsync();
+            await client.LogoutAsync();
+        }
+    }
+    private Task ReadyAsync()
+    {
+        _ = SerializeAsync(async () =>
+        {
+            var guild = client.GetGuild(settings.GuildId) ?? throw new InvalidOperationException("Настроенный сервер не найден.");
+            complaints.ValidateConfiguration();
+            dungeon.ValidateConfiguration();
+            await guild.BulkOverwriteApplicationCommandAsync(modules.SelectMany(m => m.Commands).Cast<ApplicationCommandProperties>().ToArray());
+            await complaints.ReconcileAsync();
+            await dungeon.ReconcileAsync(true);
+            _ready = true;
+            logger.LogInformation("Бот готов.");
+        });
+        return Task.CompletedTask;
+    }
+    private async Task SerializeAsync(Func<Task> action)
+    {
+        try { await gate.RunAsync(action); }
+        catch (Exception ex) { logger.LogError(ex, "Ошибка обработки события"); }
+    }
+    private async Task HandleAsync(SocketInteraction interaction)
+    {
+        if (interaction.GuildId != settings.GuildId && !(interaction is SocketMessageComponent component && interaction.GuildId == null && component.Data.CustomId.StartsWith("dungeon:")))
+            return;
+        try
+        {
+            if (IsImmediateInteraction(interaction))
+            {
+                await DispatchAsync(interaction);
+                return;
+            }
+            await interaction.EnsureDeferredAsync();
+            await SerializeAsync(() => DispatchAsync(interaction));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Ошибка подтверждения взаимодействия");
+        }
+    }
+
+    private async Task DispatchAsync(SocketInteraction interaction)
+    {
+        try
+        {
+            foreach (var module in modules)
+                if (await module.HandleAsync(interaction)) return;
+        }
+        catch (Exception ex)
+        {
+            if (ex is not (ArgumentException or InvalidOperationException))
+                logger.LogError(ex, "Ошибка взаимодействия");
+            if (interaction is SocketAutocompleteInteraction autocomplete)
+            {
+                await autocomplete.RespondAsync(Array.Empty<AutocompleteResult>());
+                return;
+            }
+            await interaction.ReplyAsync(ex is ArgumentException or InvalidOperationException ? ex.Message : "Возникла ошибка. Попробуйте позже.");
+        }
+    }
+
+    private static bool IsImmediateInteraction(SocketInteraction interaction)
+    {
+        if (interaction is SocketAutocompleteInteraction) return true;
+        if (interaction is not SocketMessageComponent component) return false;
+        var parts = component.Data.CustomId.Split(':');
+        if (parts.Length < 2) return false;
+        return (parts[0], parts[1]) switch
+        {
+            ("complaint", "entry" or "close" or "reject" or "wait") => true,
+            ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role") => true,
+            _ => false
+        };
+    }
+}
