@@ -23,6 +23,31 @@ public static class Catalog
         new(34,"Верхняя часть пика Черной горы",59,60)
     ];
     public static string RoleName(CombatRole role) => role switch { CombatRole.Tank => "🛡️ Танк", CombatRole.Healer => "💚 Хил", _ => "⚔️ ДД" };
+
+    public static string ClassLabel(string characterClass) => characterClass switch
+    {
+        "Воин" => "🪓 Воин",
+        "Паладин" => "🔨 Паладин",
+        "Охотник" => "🏹 Охотник",
+        "Разбойник" => "🗡️ Разбойник",
+        "Жрец" => "✨ Жрец",
+        "Шаман" => "⚡ Шаман",
+        "Маг" => "🔮 Маг",
+        "Чернокнижник" => "💀 Чернокнижник",
+        "Друид" => "🐾 Друид",
+        _ => characterClass
+    };
+
+    public static string? ClassFromRole(string roleName) => Classes.FirstOrDefault(c => roleName == c || roleName == ClassLabel(c));
+
+    public static void ValidateDungeonLevel(int dungeonId, int level)
+    {
+        var dungeon = Dungeons.SingleOrDefault(d => d.Id == dungeonId)
+            ?? throw new ArgumentException("Выберите подземелье из списка.");
+        if (level < dungeon.Min || level > 60)
+            throw new ArgumentException($"Для подземелья «{dungeon.Name}» требуется уровень от {dungeon.Min} до 60. Указан уровень {level}.");
+    }
+
     public static void ValidateCharacter(int level, string characterClass, string specialization)
     {
         if (level is < 1 or > 60 || !Classes.Contains(characterClass) || string.IsNullOrWhiteSpace(specialization) || specialization.Length > 60)

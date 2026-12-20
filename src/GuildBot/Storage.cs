@@ -30,10 +30,12 @@ public sealed class BotSettings
     public ulong ComplaintsWorkChannelId { get; init; }
     public ulong ComplaintsArchiveChannelId { get; init; }
     public ulong ReviewerRoleId { get; init; }
+    public ulong DungeonEntryChannelId { get; init; }
     public ulong DungeonChannelId { get; init; }
     public ulong VoiceCategoryId { get; init; }
     public ulong RegistrationRoleId { get; init; }
     public string DataDirectory { get; init; } = "data";
+    public ulong DungeonEntryChannel => DungeonEntryChannelId == 0 ? DungeonChannelId : DungeonEntryChannelId;
 
     public void Validate()
     {
@@ -42,6 +44,8 @@ public sealed class BotSettings
             throw new InvalidOperationException("Укажите идентификаторы сервера, каналов и ролей.");
         if (channelIds.Distinct().Count() != channelIds.Length || ReviewerRoleId == GuildId || RegistrationRoleId == GuildId || ReviewerRoleId == RegistrationRoleId)
             throw new InvalidOperationException("Каналы должны быть разными, а регистрация и рассмотрение жалоб — отдельными ролями.");
+        if (DungeonEntryChannelId != 0 && channelIds.Contains(DungeonEntryChannelId))
+            throw new InvalidOperationException("Для создания групп укажите отдельный канал.");
     }
 }
 public sealed class RetentionService(IDbContextFactory<BotDatabase> factory, BotSettings settings, DiscordSocketClient client, EvidenceStore evidenceStore, OperationGate gate, ILogger<RetentionService> logger) : BackgroundService

@@ -15,13 +15,12 @@ public static class DiscordSupport
     public static string Text(this SocketSlashCommand command, string name) => command.Option(name)?.ToString() ?? "";
     public static int Number(this SocketSlashCommand command, string name) => Convert.ToInt32(command.Option(name));
     public static string ModalText(this SocketModal modal, string name) => modal.Data.Components.SingleOrDefault(c => c.CustomId == name)?.Value ?? "";
-    public static SlashCommandOptionBuilder StringChoice(string name, string description, IEnumerable<string> values)
+    public static SlashCommandOptionBuilder ClassOption()
     {
-        var option = new SlashCommandOptionBuilder().WithName(name).WithDescription(description).WithType(ApplicationCommandOptionType.String).WithRequired(true);
-        foreach (var value in values) option.AddChoice(value, value);
+        var option = new SlashCommandOptionBuilder().WithName("класс").WithDescription("Класс персонажа").WithType(ApplicationCommandOptionType.String).WithRequired(true);
+        foreach (var characterClass in Catalog.Classes) option.AddChoice(Catalog.ClassLabel(characterClass), characterClass);
         return option;
     }
-    public static SlashCommandOptionBuilder ClassOption() => StringChoice("класс", "Класс персонажа", Catalog.Classes);
     public static SlashCommandOptionBuilder LocalizedRoleOption()
     {
         var option = new SlashCommandOptionBuilder().WithName("роль").WithDescription("Роль в группе").WithType(ApplicationCommandOptionType.String).WithRequired(true);

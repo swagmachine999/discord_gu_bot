@@ -101,6 +101,7 @@ public sealed class DungeonGroup
     public int Capacity(CombatRole role) => role == CombatRole.Damage ? 3 : 1;
     public int Available(CombatRole role) => Capacity(role) - Members.Count(m => m.Role == role);
     public bool Full => Members.Count == 5;
+    public bool IsRecruiting => EndedAt == null && !Started && !Full;
 
     public void AddExisting(ulong actor, GroupMember member)
     {
@@ -116,6 +117,7 @@ public sealed class DungeonGroup
     public void Apply(GroupApplication application)
     {
         CheckOpen();
+        Catalog.ValidateDungeonLevel(DungeonId, application.Level);
         if (Members.Any(m => m.UserId == application.UserId) || Applications.Any(a => a.UserId == application.UserId && a.Status == ApplicationStatus.Pending))
             throw new InvalidOperationException("Вы уже в группе или подавали заявку.");
         if (Available(application.Role) <= 0) throw new InvalidOperationException("Нет свободного места для этой роли.");
@@ -129,6 +131,7 @@ public sealed class DungeonGroup
             ?? throw new InvalidOperationException("Заявка уже рассмотрена.");
         if (accept)
         {
+            Catalog.ValidateDungeonLevel(DungeonId, application.Level);
             if (Available(application.Role) <= 0) throw new InvalidOperationException("Место уже занято.");
             Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, Role = application.Role });
         }
@@ -156,6 +159,15 @@ public sealed class DungeonGroup
         LeaderId = memberId;
         LeaderNick = nickname.Trim();
     }
+
+    public GroupApplication[] End(DateTime now)
+    {
+        EndedAt ??= now;
+        var outstanding = Applications.Where(a => a.Status == ApplicationStatus.Pending).ToArray();
+        foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
+        return outstanding;
+    }
+
     public void RequireLeader(ulong actor)
     {
         if (LeaderId != actor) throw new InvalidOperationException("Действие доступно лидеру группы.");

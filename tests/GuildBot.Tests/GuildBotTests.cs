@@ -1,3 +1,4 @@
+using Discord;
 using Discord.WebSocket;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -6,6 +7,31 @@ namespace GuildBot.Tests;
 
 public sealed class StateTests
 {
+    [Fact]
+    public void ComplaintFormAllowsOptionalImageAndVideoAttachments()
+    {
+        var form = ComplaintForm.Build();
+        Assert.Equal(5, form.Component.Components.Count);
+        var fields = form.Component.Components.OfType<LabelComponent>().Select(label => label.Component).ToList();
+        var upload = Assert.Single(fields.OfType<FileUploadComponent>());
+        Assert.Equal("evidence", upload.CustomId);
+        Assert.False(upload.IsRequired);
+        Assert.Equal(0, upload.MinValues);
+        Assert.Equal(5, upload.MaxValues);
+        Assert.Equal(new[] { "image", "video" }, upload.FileTypes);
+        Assert.Equal(4, fields.OfType<TextInputComponent>().Count());
+    }
+
+    [Fact]
+    public void ComplaintFormPreservesOptionalRuleAndDiscordId()
+    {
+        Assert.Equal(("", (ulong?)null), ComplaintForm.ParseDetails(""));
+        Assert.Equal(("1.2", (ulong?)null), ComplaintForm.ParseDetails("1.2"));
+        Assert.Equal(("", (ulong?)123456789012345678), ComplaintForm.ParseDetails("123456789012345678"));
+        Assert.Equal(("1.2", (ulong?)123456789012345678), ComplaintForm.ParseDetails("1.2 / <@123456789012345678>"));
+        Assert.Throws<ArgumentException>(() => ComplaintForm.ParseDetails("1.2 / неизвестно"));
+    }
+
     [Fact]
     public void ComplaintRequiresAssignedReviewer()
     {
@@ -79,6 +105,41 @@ public sealed class StateTests
     }
 
     [Fact]
+    public void SearchShowsOnlyRecruitingGroupsAndReopensWhenAMemberLeaves()
+    {
+        var group = Group();
+        Assert.True(group.IsRecruiting);
+        foreach (var id in Enumerable.Range(2, 4))
+        {
+            group.Apply(Application((ulong)id, id == 2 ? CombatRole.Healer : CombatRole.Damage, id));
+            group.Decide(id, 1, true);
+        }
+        Assert.False(group.IsRecruiting);
+        group.Started = true;
+        Assert.False(group.IsRecruiting);
+        group.Leave(2);
+        Assert.True(group.IsRecruiting);
+        group.Apply(Application(6, CombatRole.Healer, 6));
+        var closed = group.End(DateTime.UtcNow);
+        Assert.False(group.IsRecruiting);
+        Assert.Single(closed);
+        Assert.Equal(ApplicationStatus.Rejected, closed[0].Status);
+        Assert.Empty(group.End(DateTime.UtcNow));
+    }
+
+    [Fact]
+    public void ClassRolesWorkWithOrWithoutEmoji()
+    {
+        foreach (var characterClass in Catalog.Classes)
+        {
+            Assert.NotEqual(characterClass, Catalog.ClassLabel(characterClass));
+            Assert.Equal(characterClass, Catalog.ClassFromRole(characterClass));
+            Assert.Equal(characterClass, Catalog.ClassFromRole(Catalog.ClassLabel(characterClass)));
+        }
+        Assert.Null(Catalog.ClassFromRole("Гражданин"));
+    }
+
+    [Fact]
     public void CatalogContainsExactlyTheThirtyFourDungeons()
     {
         Assert.Equal(34, Catalog.Dungeons.Length);
@@ -90,9 +151,52 @@ public sealed class StateTests
         Assert.Throws<ArgumentException>(() => Catalog.ValidateCharacter(40, "Неизвестный", "Оружие"));
     }
 
+    [Fact]
+    public void DungeonLevelsRequireMinimumLevelAndAllowHigherLevels()
+    {
+        foreach (var dungeon in Catalog.Dungeons)
+        {
+            Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min);
+            Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Max);
+            Catalog.ValidateDungeonLevel(dungeon.Id, 60);
+            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, dungeon.Min - 1));
+            Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(dungeon.Id, 61));
+        }
+
+        var error = Assert.Throws<ArgumentException>(() => Catalog.ValidateDungeonLevel(1, 8));
+        Assert.Contains("от 13 до 60", error.Message);
+        Assert.Contains("8", error.Message);
+        Catalog.ValidateDungeonLevel(1, 19);
+    }
+
+    [Fact]
+    public void ApplicationsBelowDungeonMinimumCannotBeAddedOrAccepted()
+    {
+        var group = Group();
+        group.DungeonId = 1;
+        var application = Application(2, CombatRole.Healer, 10);
+        application.Level = 8;
+        Assert.Throws<ArgumentException>(() => group.Apply(application));
+        Assert.Empty(group.Applications);
+
+        group.Applications.Add(application);
+        Assert.Throws<ArgumentException>(() => group.Decide(10, 1, true));
+        Assert.Equal(ApplicationStatus.Pending, application.Status);
+        Assert.Single(group.Members);
+        group.Decide(10, 1, false);
+        Assert.Equal(ApplicationStatus.Rejected, application.Status);
+
+        var higherLevelApplication = Application(3, CombatRole.Healer, 11);
+        higherLevelApplication.Level = 19;
+        group.Apply(higherLevelApplication);
+        group.Decide(11, 1, true);
+        Assert.Equal(ApplicationStatus.Accepted, higherLevelApplication.Status);
+        Assert.Contains(group.Members, m => m.UserId == 3 && m.Level == 19);
+    }
+
     private static DungeonGroup Group() => new()
     {
-        LeaderId = 1, LeaderNick = "Лидер", Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
+        LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
     };
     private static GroupApplication Application(ulong player, CombatRole role, int id) => new()
     {
@@ -124,7 +228,7 @@ public sealed class StorageTests : IAsyncLifetime
             db.Groups.Add(new DungeonGroup
             {
                 LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
-                Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer }]
+                Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer, Level = 13 }]
             });
             await db.SaveChangesAsync();
         }
@@ -192,7 +296,7 @@ public sealed class StorageTests : IAsyncLifetime
         var factory = new Factory(Options);
         var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
         var commands = modules.SelectMany(m => m.Commands).ToList();
-        Assert.Equal(13, commands.Count);
+        Assert.Equal(14, commands.Count);
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
     }
 
