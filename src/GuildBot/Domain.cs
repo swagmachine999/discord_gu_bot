@@ -34,11 +34,12 @@ public sealed class Complaint
 
     public void Resolve(ulong actor, ComplaintStatus status, string reason)
     {
-        if (IsClosed || ReviewerId != actor)
+        if (IsClosed || ReviewerId != actor && !(Status == ComplaintStatus.New && ReviewerId is null))
             throw new InvalidOperationException("Действие доступно ответственному сотруднику.");
         if (status is not (ComplaintStatus.Waiting or ComplaintStatus.Closed or ComplaintStatus.Rejected))
             throw new ArgumentException("Недопустимый статус.");
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Укажите обоснование.");
+        if (ReviewerId is null) Take(actor);
         Decision = reason;
         ClosedAt = status is ComplaintStatus.Closed or ComplaintStatus.Rejected ? DateTime.UtcNow : null;
         Change(status, actor, reason);
@@ -102,6 +103,7 @@ public sealed class DungeonGroup
     public int Available(CombatRole role) => Capacity(role) - Members.Count(m => m.Role == role);
     public bool Full => Members.Count == 5;
     public bool IsRecruiting => EndedAt == null && !Started && !Full;
+    public bool ShouldCloseEmptyRoom(DateTime now) => EndedAt != null || Started && RoomCreatedAt < now.AddMinutes(-30);
 
     public void AddExisting(ulong actor, GroupMember member)
     {
@@ -133,7 +135,7 @@ public sealed class DungeonGroup
         {
             Catalog.ValidateDungeonLevel(DungeonId, application.Level);
             if (Available(application.Role) <= 0) throw new InvalidOperationException("Место уже занято.");
-            Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, Role = application.Role });
+            Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, GuildName = application.GuildName, Role = application.Role });
         }
         application.Status = accept ? ApplicationStatus.Accepted : ApplicationStatus.Rejected;
     }
@@ -185,6 +187,7 @@ public sealed class GroupMember
     public int Level { get; set; }
     public string Class { get; set; } = "";
     public string Specialization { get; set; } = "";
+    public string GuildName { get; set; } = "";
     public CombatRole Role { get; set; }
 }
 public sealed class GroupApplication
@@ -195,6 +198,7 @@ public sealed class GroupApplication
     public int Level { get; set; }
     public string Class { get; set; } = "";
     public string Specialization { get; set; } = "";
+    public string GuildName { get; set; } = "";
     public CombatRole Role { get; set; }
     public ApplicationStatus Status { get; set; }
 }

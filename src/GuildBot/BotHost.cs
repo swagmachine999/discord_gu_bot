@@ -122,7 +122,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         return (parts[0], parts[1]) switch
         {
             ("complaint", "entry" or "close" or "reject" or "wait") => true,
-            ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role") => true,
+            ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role" or "create-guild" or "guild") => true,
             _ => false
         };
     }

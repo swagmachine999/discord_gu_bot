@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Discord;
@@ -13,6 +14,30 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
     public DbSet<Evidence> Evidence => Set<Evidence>();
     public DbSet<DungeonGroup> Groups => Set<DungeonGroup>();
     public DbSet<GroupApplication> Applications => Set<GroupApplication>();
+    public async Task InitializeAsync()
+    {
+        await Database.EnsureCreatedAsync();
+        await Database.OpenConnectionAsync();
+        try
+        {
+            await using var transaction = await Database.BeginTransactionAsync();
+            foreach (var type in new[] { typeof(GroupMember), typeof(GroupApplication) })
+            {
+                var table = Model.FindEntityType(type)!.GetTableName()!;
+                await using var command = Database.GetDbConnection().CreateCommand();
+                command.Transaction = transaction.GetDbTransaction();
+                command.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = 'GuildName'";
+                if (Convert.ToInt64(await command.ExecuteScalarAsync()) == 0)
+                {
+                    command.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN GuildName TEXT NOT NULL DEFAULT ''";
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+            await transaction.CommitAsync();
+        }
+        finally { await Database.CloseConnectionAsync(); }
+    }
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         builder.Entity<Complaint>().HasIndex(c => c.ReporterId);

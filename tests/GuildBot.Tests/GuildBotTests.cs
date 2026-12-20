@@ -67,6 +67,28 @@ public sealed class StateTests
         Assert.Equal("нет оснований", complaint.Decision);
     }
 
+    [Theory]
+    [InlineData(ComplaintStatus.Rejected)]
+    [InlineData(ComplaintStatus.Closed)]
+    [InlineData(ComplaintStatus.Waiting)]
+    public void ReviewerCanResolveNewUnassignedComplaintDirectly(ComplaintStatus status)
+    {
+        var complaint = new Complaint { ReporterId = 1 };
+        Assert.Throws<ArgumentException>(() => complaint.Resolve(2, status, " "));
+        Assert.Null(complaint.ReviewerId);
+        Assert.Empty(complaint.History);
+
+        complaint.Resolve(2, status, "обоснование");
+        Assert.Equal(2UL, complaint.ReviewerId);
+        Assert.Equal(status, complaint.Status);
+        Assert.Equal("обоснование", complaint.Decision);
+        Assert.Equal(status != ComplaintStatus.Waiting, complaint.ClosedAt != null);
+        Assert.Collection(complaint.History,
+            item => Assert.Equal(ComplaintStatus.InProgress, item.Status),
+            item => Assert.Equal(status, item.Status));
+        Assert.All(complaint.History, item => Assert.Equal(2UL, item.ActorId));
+    }
+
     [Fact]
     public void OnlyLeaderApprovesApplicationsAndCapacityCannotBeExceeded()
     {
@@ -194,6 +216,38 @@ public sealed class StateTests
         Assert.Contains(group.Members, m => m.UserId == 3 && m.Level == 19);
     }
 
+    [Fact]
+    public void GuildSelectionValidatesNamesAndSurvivesAcceptance()
+    {
+        Assert.Equal(GuildAffiliation.Ministry, GuildAffiliation.Resolve("ministry", ""));
+        Assert.Equal(GuildAffiliation.NoGuild, GuildAffiliation.Resolve("none", ""));
+        Assert.Equal("Другая Орда", GuildAffiliation.Resolve("other", " Другая Орда "));
+        Assert.Throws<ArgumentException>(() => GuildAffiliation.Resolve("other", " "));
+        Assert.Throws<ArgumentException>(() => GuildAffiliation.Resolve("none", "Название"));
+        Assert.Throws<ArgumentException>(() => GuildAffiliation.Resolve("unknown", ""));
+        var group = Group();
+        var application = Application(2, CombatRole.Healer, 10);
+        application.GuildName = GuildAffiliation.Resolve("other", "Другая Орда");
+        group.Apply(application);
+        group.Decide(10, 1, true);
+        Assert.Equal(application.GuildName, group.Members.Single(m => m.UserId == 2).GuildName);
+    }
+
+    [Fact]
+    public void EmptyRecruitingRoomStaysAvailableUntilRecruitmentEnds()
+    {
+        var now = DateTime.UtcNow;
+        var group = Group();
+        group.RoomCreatedAt = now.AddHours(-2);
+        Assert.False(group.ShouldCloseEmptyRoom(now));
+        group.Started = true;
+        Assert.True(group.ShouldCloseEmptyRoom(now));
+        group.RoomCreatedAt = now;
+        Assert.False(group.ShouldCloseEmptyRoom(now));
+        group.End(now);
+        Assert.True(group.ShouldCloseEmptyRoom(now));
+    }
+
     private static DungeonGroup Group() => new()
     {
         LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
@@ -214,6 +268,30 @@ public sealed class StorageTests : IAsyncLifetime
         Directory.CreateDirectory(_directory);
         await using var db = new BotDatabase(Options);
         await db.Database.EnsureCreatedAsync();
+    }
+
+    [Fact]
+    public async Task LegacyDatabaseIsUpgradedWithoutLosingExistingGroups()
+    {
+        await using var db = new BotDatabase(Options);
+        db.Groups.Add(new DungeonGroup
+        {
+            LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
+            Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer, Level = 13 }]
+        });
+        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE GroupMember DROP COLUMN GuildName");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Applications DROP COLUMN GuildName");
+        await db.InitializeAsync();
+        await db.InitializeAsync();
+        db.ChangeTracker.Clear();
+        var group = await db.Groups.Include(g => g.Members).Include(g => g.Applications).SingleAsync();
+        Assert.Equal("", group.Members.Single().GuildName);
+        Assert.Equal("", group.Applications.Single().GuildName);
+        group.Applications.Single().GuildName = GuildAffiliation.Ministry;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(GuildAffiliation.Ministry, (await db.Applications.SingleAsync()).GuildName);
     }
 
     [Fact]

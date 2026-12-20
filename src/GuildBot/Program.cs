@@ -24,5 +24,5 @@ builder.Services.AddHostedService<BotHost>();
 builder.Services.AddHostedService<RetentionService>();
 using var host = builder.Build();
 await using (var db = await host.Services.GetRequiredService<IDbContextFactory<BotDatabase>>().CreateDbContextAsync())
-    await db.Database.EnsureCreatedAsync();
+    await db.InitializeAsync();
 await host.RunAsync();
