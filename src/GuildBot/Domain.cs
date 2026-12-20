@@ -103,6 +103,8 @@ public sealed class DungeonGroup
     public int Available(CombatRole role) => Capacity(role) - Members.Count(m => m.Role == role);
     public bool Full => Members.Count == 5;
     public bool IsRecruiting => EndedAt == null && !Started && !Full;
+    public DateTime RecruitmentExpiresAt => CreatedAt.AddMinutes(15);
+    public bool RecruitmentExpired(DateTime now) => IsRecruiting && now >= RecruitmentExpiresAt;
     public bool ShouldCloseEmptyRoom(DateTime now) => EndedAt != null || Started && RoomCreatedAt < now.AddMinutes(-30);
 
     public void AddExisting(ulong actor, GroupMember member)
@@ -177,6 +179,7 @@ public sealed class DungeonGroup
     public void CheckOpen()
     {
         if (EndedAt != null || Started) throw new InvalidOperationException("Сбор закрыт.");
+        if (DateTime.UtcNow >= RecruitmentExpiresAt) throw new InvalidOperationException("Время набора истекло.");
     }
 }
 public sealed class GroupMember

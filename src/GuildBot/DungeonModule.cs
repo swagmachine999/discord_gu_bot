@@ -250,7 +250,11 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             case "start":
                 current.RequireLeader(component.User.Id);
                 DiscordSupport.Require(current.EndedAt == null, "Сбор завершён.");
-                if (!current.Started) await StartAsync(context, current);
+                if (!current.Started)
+                {
+                    current.CheckOpen();
+                    await StartAsync(context, current);
+                }
                 await PublishAsync(context, current);
                 await component.ReplyAsync("Голосовая комната готова.");
                 break;
@@ -400,7 +404,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
 
     private async Task PublishAsync(BotDatabase db, DungeonGroup group)
     {
-        if (!group.IsRecruiting)
+        if (!group.IsRecruiting || group.RecruitmentExpired(DateTime.UtcNow))
         {
             if (group.MessageId == 0) return;
             try
@@ -418,7 +422,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         }
         var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
         var embed = new EmbedBuilder().WithTitle($"🏰 {dungeon.Label} · {group.Members.Count}/5 · №{group.Id}")
-            .WithColor(new Color(0xD4AF37)).WithDescription($"Лидер: <@{group.LeaderId}>\nИгровой ник: **{group.LeaderNick}**\n🟡 Набор");
+            .WithColor(new Color(0xD4AF37)).WithDescription($"Лидер: <@{group.LeaderId}>\nИгровой ник: **{group.LeaderNick}**\n🟡 Набор\n⏳ Закрытие набора: <t:{new DateTimeOffset(DateTime.SpecifyKind(group.RecruitmentExpiresAt, DateTimeKind.Utc)).ToUnixTimeSeconds()}:R>");
         foreach (var role in Enum.GetValues<CombatRole>())
         {
             var members = group.Members.Where(m => m.Role == role).Select(m => $"<@{m.UserId}> · {Catalog.ClassLabel(m.Class)} · {m.Specialization}{(m.Level > 0 ? $" · {m.Level} ур." : "")}\nГильдия: {GuildAffiliation.Display(m.GuildName)}").ToList();
@@ -511,7 +515,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         {
             var changed = false;
             var now = DateTime.UtcNow;
-            if (group.IsRecruiting && group.CreatedAt < now.AddHours(-12) ||
+            if (group.RecruitmentExpired(now) ||
                 group.EndedAt == null && group.Started && group.VoiceChannelId == 0)
             {
                 var outstanding = group.End(now);
