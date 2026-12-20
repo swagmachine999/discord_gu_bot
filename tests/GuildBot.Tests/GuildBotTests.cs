@@ -248,9 +248,29 @@ public sealed class StateTests
         Assert.True(group.ShouldCloseEmptyRoom(now));
     }
 
+    [Fact]
+    public void RecruitmentExpiresAfterFifteenMinutesAndRejectsLateApplications()
+    {
+        var group = Group();
+        group.Apply(Application(2, CombatRole.Healer, 10));
+        var deadline = group.CreatedAt.AddMinutes(15);
+        Assert.Equal(deadline, group.RecruitmentExpiresAt);
+        Assert.False(group.RecruitmentExpired(deadline.AddSeconds(-1)));
+        Assert.True(group.RecruitmentExpired(deadline));
+
+        group.CreatedAt = DateTime.UtcNow.AddMinutes(-16);
+        Assert.Throws<InvalidOperationException>(() => group.Apply(Application(3, CombatRole.Damage, 11)));
+        Assert.Throws<InvalidOperationException>(() => group.Decide(10, 1, true));
+        Assert.Throws<InvalidOperationException>(() => group.AddExisting(1, new GroupMember { UserId = 4, Role = CombatRole.Healer }));
+        var rejected = group.End(DateTime.UtcNow);
+        Assert.Single(rejected);
+        Assert.Equal(ApplicationStatus.Rejected, rejected[0].Status);
+        Assert.False(group.RecruitmentExpired(DateTime.UtcNow));
+    }
+
     private static DungeonGroup Group() => new()
     {
-        LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
+        LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, CreatedAt = DateTime.UtcNow, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
     };
     private static GroupApplication Application(ulong player, CombatRole role, int id) => new()
     {
@@ -276,7 +296,7 @@ public sealed class StorageTests : IAsyncLifetime
         await using var db = new BotDatabase(Options);
         db.Groups.Add(new DungeonGroup
         {
-            LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
+            LeaderId = 42, DungeonId = 1, CreatedAt = DateTime.UtcNow, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
             Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer, Level = 13 }]
         });
         await db.SaveChangesAsync();
@@ -305,7 +325,7 @@ public sealed class StorageTests : IAsyncLifetime
             db.Complaints.Add(complaint);
             db.Groups.Add(new DungeonGroup
             {
-                LeaderId = 42, DungeonId = 1, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
+                LeaderId = 42, DungeonId = 1, CreatedAt = DateTime.UtcNow, Members = [new GroupMember { UserId = 42, Role = CombatRole.Tank }],
                 Applications = [new GroupApplication { UserId = 45, Role = CombatRole.Healer, Level = 13 }]
             });
             await db.SaveChangesAsync();

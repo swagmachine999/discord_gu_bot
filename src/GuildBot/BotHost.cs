@@ -23,12 +23,21 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         };
         await client.LoginAsync(TokenType.Bot, token);
         await client.StartAsync();
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        var nextComplaintCheck = DateTime.UtcNow.AddMinutes(2);
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
                 if (_ready && client.ConnectionState == ConnectionState.Connected)
-                    await SerializeAsync(async () => { await dungeon.ReconcileAsync(false); await complaints.ReconcileAsync(); });
+                    await SerializeAsync(async () =>
+                    {
+                        await dungeon.ReconcileAsync(false);
+                        if (DateTime.UtcNow >= nextComplaintCheck)
+                        {
+                            await complaints.ReconcileAsync();
+                            nextComplaintCheck = DateTime.UtcNow.AddMinutes(2);
+                        }
+                    });
         }
         finally
         {
