@@ -268,6 +268,15 @@ public sealed class StateTests
         Assert.False(group.RecruitmentExpired(DateTime.UtcNow));
     }
 
+    [Fact]
+    public void RegistrationAcceptsOnlyConfiguredMembershipRoles()
+    {
+        var settings = new BotSettings { RegisteredRoleIds = [10, 11, 12, 13, 14, 15] };
+        Assert.All(settings.RegisteredRoleIds, id => Assert.True(settings.HasRegisteredRole([id, 100])));
+        Assert.False(settings.HasRegisteredRole([100, 101]));
+        Assert.False(settings.HasRegisteredRole([]));
+    }
+
     private static DungeonGroup Group() => new()
     {
         LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, CreatedAt = DateTime.UtcNow, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]

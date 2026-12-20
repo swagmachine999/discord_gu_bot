@@ -58,16 +58,18 @@ public sealed class BotSettings
     public ulong DungeonEntryChannelId { get; init; }
     public ulong DungeonChannelId { get; init; }
     public ulong VoiceCategoryId { get; init; }
-    public ulong RegistrationRoleId { get; init; }
+    public ulong[] RegisteredRoleIds { get; init; } = [];
     public string DataDirectory { get; init; } = "data";
     public ulong DungeonEntryChannel => DungeonEntryChannelId == 0 ? DungeonChannelId : DungeonEntryChannelId;
+
+    public bool HasRegisteredRole(IEnumerable<ulong> roleIds) => roleIds.Any(RegisteredRoleIds.Contains);
 
     public void Validate()
     {
         var channelIds = new[] { ComplaintsEntryChannelId, ComplaintsInboxChannelId, ComplaintsWorkChannelId, ComplaintsArchiveChannelId, DungeonChannelId, VoiceCategoryId };
-        if (GuildId == 0 || ReviewerRoleId == 0 || RegistrationRoleId == 0 || channelIds.Any(id => id == 0))
+        if (GuildId == 0 || ReviewerRoleId == 0 || RegisteredRoleIds.Length == 0 || RegisteredRoleIds.Any(id => id == 0) || channelIds.Any(id => id == 0))
             throw new InvalidOperationException("Укажите идентификаторы сервера, каналов и ролей.");
-        if (channelIds.Distinct().Count() != channelIds.Length || ReviewerRoleId == GuildId || RegistrationRoleId == GuildId || ReviewerRoleId == RegistrationRoleId)
+        if (channelIds.Distinct().Count() != channelIds.Length || ReviewerRoleId == GuildId || RegisteredRoleIds.Contains(GuildId) || RegisteredRoleIds.Contains(ReviewerRoleId) || RegisteredRoleIds.Distinct().Count() != RegisteredRoleIds.Length)
             throw new InvalidOperationException("Каналы должны быть разными, а регистрация и рассмотрение жалоб — отдельными ролями.");
         if (DungeonEntryChannelId != 0 && channelIds.Contains(DungeonEntryChannelId))
             throw new InvalidOperationException("Для создания групп укажите отдельный канал.");

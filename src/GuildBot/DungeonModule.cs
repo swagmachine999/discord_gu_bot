@@ -277,7 +277,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     }
 
     private bool Registered(SocketInteraction interaction) => interaction.User is SocketGuildUser member &&
-        (member.GuildPermissions.Administrator || member.Roles.Any(r => r.Id == settings.RegistrationRoleId));
+        (member.GuildPermissions.Administrator || settings.HasRegisteredRole(member.Roles.Select(r => r.Id)));
 
     private async Task ManageGroupsAsync(SocketSlashCommand command, BotDatabase db)
     {
@@ -561,7 +561,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         DiscordSupport.Require(Channel.Guild.Id == guild.Id, "Канал подземелий должен быть на настроенном сервере.");
         DiscordSupport.Require(EntryChannel.Guild.Id == guild.Id, "Канал создания групп должен быть на настроенном сервере.");
         DiscordSupport.Require(guild.GetCategoryChannel(settings.VoiceCategoryId) != null, "Категория голосовых комнат не найдена.");
-        DiscordSupport.Require(guild.GetRole(settings.RegistrationRoleId) != null, "Роль регистрации не найдена.");
+        DiscordSupport.Require(settings.RegisteredRoleIds.All(id => guild.GetRole(id) != null), "Одна из ролей зарегистрированных участников не найдена.");
     }
 
     public async Task HandleVoiceLeaveAsync(ulong channelId)
