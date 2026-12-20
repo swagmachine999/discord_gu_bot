@@ -134,7 +134,7 @@ public sealed class DungeonGroup
         {
             Catalog.ValidateDungeonLevel(DungeonId, application.Level);
             if (Available(application.Role) <= 0) throw new InvalidOperationException("Место уже занято.");
-            Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, Role = application.Role });
+            Members.Add(new GroupMember { UserId = application.UserId, Level = application.Level, Class = application.Class, Specialization = application.Specialization, GuildName = application.GuildName, Role = application.Role });
         }
         application.Status = accept ? ApplicationStatus.Accepted : ApplicationStatus.Rejected;
     }
@@ -186,6 +186,7 @@ public sealed class GroupMember
     public int Level { get; set; }
     public string Class { get; set; } = "";
     public string Specialization { get; set; } = "";
+    public string GuildName { get; set; } = "";
     public CombatRole Role { get; set; }
 }
 public sealed class GroupApplication
@@ -196,6 +197,7 @@ public sealed class GroupApplication
     public int Level { get; set; }
     public string Class { get; set; } = "";
     public string Specialization { get; set; } = "";
+    public string GuildName { get; set; } = "";
     public CombatRole Role { get; set; }
     public ApplicationStatus Status { get; set; }
 }
