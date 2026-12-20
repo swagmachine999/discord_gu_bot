@@ -233,6 +233,21 @@ public sealed class StateTests
         Assert.Equal(application.GuildName, group.Members.Single(m => m.UserId == 2).GuildName);
     }
 
+    [Fact]
+    public void EmptyRecruitingRoomStaysAvailableUntilRecruitmentEnds()
+    {
+        var now = DateTime.UtcNow;
+        var group = Group();
+        group.RoomCreatedAt = now.AddHours(-2);
+        Assert.False(group.ShouldCloseEmptyRoom(now));
+        group.Started = true;
+        Assert.True(group.ShouldCloseEmptyRoom(now));
+        group.RoomCreatedAt = now;
+        Assert.False(group.ShouldCloseEmptyRoom(now));
+        group.End(now);
+        Assert.True(group.ShouldCloseEmptyRoom(now));
+    }
+
     private static DungeonGroup Group() => new()
     {
         LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]

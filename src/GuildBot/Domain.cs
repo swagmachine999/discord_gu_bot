@@ -103,6 +103,7 @@ public sealed class DungeonGroup
     public int Available(CombatRole role) => Capacity(role) - Members.Count(m => m.Role == role);
     public bool Full => Members.Count == 5;
     public bool IsRecruiting => EndedAt == null && !Started && !Full;
+    public bool ShouldCloseEmptyRoom(DateTime now) => EndedAt != null || Started && RoomCreatedAt < now.AddMinutes(-30);
 
     public void AddExisting(ulong actor, GroupMember member)
     {

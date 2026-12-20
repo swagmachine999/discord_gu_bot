@@ -97,7 +97,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             await using var db = await factory.CreateDbContextAsync();
             var group = await NewGroupAsync(db, createModal.User.Id, int.Parse(parts[2]), createModal.ModalText("nick"), level, characterClass, specialization, Enum.Parse<CombatRole>(parts[4]), GuildAffiliation.Resolve(parts.ElementAtOrDefault(5) ?? "", createModal.ModalText("guild-name")));
             await PersistNewGroupAsync(db, group);
-            await createModal.ReplyAsync($"Сбор №{group.Id} создан. Уже собранных товарищей можно указать командой /группа-добавить.");
+            await createModal.ReplyAsync(GroupCreatedText(group, settings));
             return true;
         }
         if (interaction is SocketModal modal && modal.Data.CustomId.StartsWith("dungeon:form:"))
@@ -213,9 +213,11 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
                 current.Decide(applicationId, component.User.Id, action == "accept");
                 await context.SaveChangesAsync();
                 await UpdateDecisionCardAsync(component, applicant.Status);
-                await DiscordSupport.NotifyAsync(client, applicant.UserId, action == "accept" ? $"Ваша заявка принята. Игровой ник лидера: **{current.LeaderNick}**. Управление группой: `/группа-управление` (№{current.Id})." : "Заявка отклонена лидером группы.");
                 if (current.Full) await StartAsync(context, current);
                 else await UpdateRoomAccessAsync(current);
+                await DiscordSupport.NotifyAsync(client, applicant.UserId, action == "accept"
+                    ? $"Ваша заявка принята. Игровой ник лидера: **{current.LeaderNick}**. Голосовая комната: <#{current.VoiceChannelId}>. Управление группой: `/группа-управление` (№{current.Id})."
+                    : "Заявка отклонена лидером группы.");
                 await PublishAsync(context, current);
                 break;
             case "withdraw":
@@ -311,7 +313,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             group.Members.Add(ExistingMember(user, role));
         }
         await PersistNewGroupAsync(db, group);
-        await command.ReplyAsync($"Сбор №{group.Id} создан.");
+        await command.ReplyAsync(GroupCreatedText(group, settings));
     }
 
     private static GroupMember ExistingMember(SocketGuildUser user, CombatRole role) => new()
@@ -334,7 +336,17 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         db.Groups.Add(group);
         await db.SaveChangesAsync();
         if (group.Full) await StartAsync(db, group);
+        else await EnsureRoomAsync(db, group);
         await PublishAsync(db, group);
+    }
+
+    internal static string GroupCreatedText(DungeonGroup group, BotSettings settings)
+    {
+        var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
+        var card = group.MessageId != 0
+            ? $"[Открыть карточку сбора №{group.Id}](https://discord.com/channels/{settings.GuildId}/{settings.DungeonChannelId}/{group.MessageId})"
+            : $"Состав группы №{group.Id} полностью собран.";
+        return $"✅ Вы создали группу на прохождение подземелья **{dungeon.Name}**.\n\n📋 {card}\n🔊 Ваш временный голосовой канал: <#{group.VoiceChannelId}>";
     }
 
     private static string ApplicationText(GroupApplication application) =>
@@ -434,16 +446,19 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     private async Task StartAsync(BotDatabase db, DungeonGroup group)
     {
         var outstanding = group.Applications.Where(a => a.Status == ApplicationStatus.Pending).ToList();
-        if (group.VoiceChannelId != 0 && client.GetChannel(group.VoiceChannelId) is SocketVoiceChannel)
-        {
-            await UpdateRoomAccessAsync(group);
-            group.Started = true;
-            foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
-            await db.SaveChangesAsync();
-            await NotifyGroupReadyAsync(group);
-            await NotifyRejectedAsync(outstanding);
-            return;
-        }
+        await EnsureRoomAsync(db, group);
+        await UpdateRoomAccessAsync(group);
+        group.Started = true;
+        group.RoomCreatedAt = DateTime.UtcNow;
+        foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
+        await db.SaveChangesAsync();
+        await NotifyGroupReadyAsync(group);
+        await NotifyRejectedAsync(outstanding);
+    }
+
+    private async Task EnsureRoomAsync(BotDatabase db, DungeonGroup group)
+    {
+        if (group.VoiceChannelId != 0) return;
         var guild = client.GetGuild(settings.GuildId) ?? throw new InvalidOperationException("Сервер не найден.");
         var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
         var room = await guild.CreateVoiceChannelAsync($"🏰 {dungeon.Name} · {group.Id}", properties =>
@@ -454,11 +469,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         });
         group.VoiceChannelId = room.Id;
         group.RoomCreatedAt = DateTime.UtcNow;
-        group.Started = true;
-        foreach (var application in outstanding) application.Status = ApplicationStatus.Rejected;
         await db.SaveChangesAsync();
-        await NotifyGroupReadyAsync(group);
-        await NotifyRejectedAsync(outstanding);
     }
 
     private async Task NotifyGroupReadyAsync(DungeonGroup group)
@@ -498,32 +509,45 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         var groups = await db.Groups.Include(g => g.Members).Include(g => g.Applications).Where(g => g.EndedAt == null || g.VoiceChannelId != 0 || g.MessageId != 0).ToListAsync();
         foreach (var group in groups)
         {
+            var changed = false;
+            var now = DateTime.UtcNow;
+            if (group.IsRecruiting && group.CreatedAt < now.AddHours(-12) ||
+                group.EndedAt == null && group.Started && group.VoiceChannelId == 0)
+            {
+                var outstanding = group.End(now);
+                await db.SaveChangesAsync();
+                await NotifyRejectedAsync(outstanding);
+                changed = true;
+            }
             if (group.VoiceChannelId != 0)
             {
                 var room = client.GetChannel(group.VoiceChannelId) as SocketVoiceChannel;
-                if (room is null || room.ConnectedUsers.Count == 0 && (group.EndedAt != null || group.RoomCreatedAt < DateTime.UtcNow.AddMinutes(-30)))
+                if (room is null || room.ConnectedUsers.Count == 0 && group.ShouldCloseEmptyRoom(now))
                 {
                     if (room != null) await room.DeleteAsync();
                     group.VoiceChannelId = 0;
-                    var outstanding = group.End(DateTime.UtcNow);
-                    await db.SaveChangesAsync();
-                    await NotifyRejectedAsync(outstanding);
+                    if (group.Started || group.EndedAt != null)
+                    {
+                        var outstanding = group.End(now);
+                        await db.SaveChangesAsync();
+                        await NotifyRejectedAsync(outstanding);
+                    }
+                    else await db.SaveChangesAsync();
+                    changed = true;
                 }
             }
-            else if (group.EndedAt == null && group.CreatedAt < DateTime.UtcNow.AddHours(-12))
+            if (group.EndedAt == null && group.VoiceChannelId == 0)
             {
-                var outstanding = group.End(DateTime.UtcNow);
-                await db.SaveChangesAsync();
-                await NotifyRejectedAsync(outstanding);
+                await EnsureRoomAsync(db, group);
+                changed = true;
             }
             if (group.EndedAt == null && group.Full && !group.Started)
             {
                 await StartAsync(db, group);
+                changed = true;
             }
-            if (!group.IsRecruiting || startup || group.MessageId == 0)
-            {
+            if (!group.IsRecruiting || startup || changed || group.MessageId == 0)
                 await PublishAsync(db, group);
-            }
         }
     }
 
@@ -541,7 +565,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         if (client.GetChannel(channelId) is not SocketVoiceChannel room || room.ConnectedUsers.Count > 0) return;
         await using var db = await factory.CreateDbContextAsync();
         var group = await db.Groups.Include(g => g.Members).Include(g => g.Applications).SingleOrDefaultAsync(g => g.VoiceChannelId == channelId);
-        if (group == null) return;
+        if (group == null || group.IsRecruiting) return;
         await room.DeleteAsync();
         group.VoiceChannelId = 0;
         var outstanding = group.End(DateTime.UtcNow);
