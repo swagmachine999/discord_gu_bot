@@ -67,6 +67,28 @@ public sealed class StateTests
         Assert.Equal("нет оснований", complaint.Decision);
     }
 
+    [Theory]
+    [InlineData(ComplaintStatus.Rejected)]
+    [InlineData(ComplaintStatus.Closed)]
+    [InlineData(ComplaintStatus.Waiting)]
+    public void ReviewerCanResolveNewUnassignedComplaintDirectly(ComplaintStatus status)
+    {
+        var complaint = new Complaint { ReporterId = 1 };
+        Assert.Throws<ArgumentException>(() => complaint.Resolve(2, status, " "));
+        Assert.Null(complaint.ReviewerId);
+        Assert.Empty(complaint.History);
+
+        complaint.Resolve(2, status, "обоснование");
+        Assert.Equal(2UL, complaint.ReviewerId);
+        Assert.Equal(status, complaint.Status);
+        Assert.Equal("обоснование", complaint.Decision);
+        Assert.Equal(status != ComplaintStatus.Waiting, complaint.ClosedAt != null);
+        Assert.Collection(complaint.History,
+            item => Assert.Equal(ComplaintStatus.InProgress, item.Status),
+            item => Assert.Equal(status, item.Status));
+        Assert.All(complaint.History, item => Assert.Equal(2UL, item.ActorId));
+    }
+
     [Fact]
     public void OnlyLeaderApprovesApplicationsAndCapacityCannotBeExceeded()
     {

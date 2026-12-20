@@ -34,11 +34,12 @@ public sealed class Complaint
 
     public void Resolve(ulong actor, ComplaintStatus status, string reason)
     {
-        if (IsClosed || ReviewerId != actor)
+        if (IsClosed || ReviewerId != actor && !(Status == ComplaintStatus.New && ReviewerId is null))
             throw new InvalidOperationException("Действие доступно ответственному сотруднику.");
         if (status is not (ComplaintStatus.Waiting or ComplaintStatus.Closed or ComplaintStatus.Rejected))
             throw new ArgumentException("Недопустимый статус.");
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Укажите обоснование.");
+        if (ReviewerId is null) Take(actor);
         Decision = reason;
         ClosedAt = status is ComplaintStatus.Closed or ComplaintStatus.Rejected ? DateTime.UtcNow : null;
         Change(status, actor, reason);
