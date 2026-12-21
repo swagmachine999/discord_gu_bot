@@ -16,6 +16,7 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
     public DbSet<GroupApplication> Applications => Set<GroupApplication>();
     public DbSet<RaidRecruitment> Raids => Set<RaidRecruitment>();
     public DbSet<RaidApplication> RaidApplications => Set<RaidApplication>();
+    public DbSet<RankApplication> RankApplications => Set<RankApplication>();
     public async Task InitializeAsync()
     {
         await Database.EnsureCreatedAsync();
@@ -48,6 +49,14 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
                     DirectChannelId INTEGER NOT NULL, DirectMessageId INTEGER NOT NULL,
                     FOREIGN KEY (RaidRecruitmentId) REFERENCES Raids (Id) ON DELETE CASCADE);
                 CREATE INDEX IF NOT EXISTS IX_RaidApplications_RaidRecruitmentId ON RaidApplications (RaidRecruitmentId);
+                CREATE TABLE IF NOT EXISTS RankApplications (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL,
+                    Nickname TEXT NOT NULL, CurrentRank TEXT NOT NULL, RequestedRank TEXT NOT NULL,
+                    Reason TEXT NOT NULL, CreatedAt TEXT NOT NULL, Status INTEGER NOT NULL,
+                    ReviewerId INTEGER NULL, Decision TEXT NOT NULL, ClosedAt TEXT NULL,
+                    MessageId INTEGER NOT NULL, CardDirty INTEGER NOT NULL);
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_RankApplications_Active ON RankApplications (UserId) WHERE ClosedAt IS NULL;
+                CREATE INDEX IF NOT EXISTS IX_RankApplications_UserId ON RankApplications (UserId);
                 """);
             await transaction.CommitAsync();
         }
@@ -59,6 +68,8 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
         builder.Entity<RaidRecruitment>().Ignore(r => r.Definition).HasMany(r => r.Applications).WithOne().HasForeignKey(a => a.RaidRecruitmentId);
         builder.Entity<Complaint>().HasIndex(c => c.ReporterId);
         builder.Entity<Complaint>().HasIndex(c => c.AccusedId);
+        builder.Entity<RankApplication>().HasIndex(a => a.UserId);
+        builder.Entity<RankApplication>().HasIndex(a => a.UserId, "IX_RankApplications_Active").IsUnique().HasFilter("ClosedAt IS NULL");
         builder.Entity<DungeonGroup>().HasMany(g => g.Members).WithOne().HasForeignKey(m => m.DungeonGroupId);
         builder.Entity<DungeonGroup>().HasMany(g => g.Applications).WithOne().HasForeignKey(a => a.DungeonGroupId);
         builder.Entity<GroupMember>().HasIndex(m => new { m.DungeonGroupId, m.UserId }).IsUnique();
@@ -84,6 +95,10 @@ public sealed class BotSettings
     public ulong RaidEntryChannelId { get; init; }
     public ulong RaidReviewChannelId { get; init; }
     public bool RaidsEnabled => RaidLeaderRoleId != 0 && RaidScheduleChannelId != 0 && RaidEntryChannelId != 0 && RaidReviewChannelId != 0;
+    public ulong RankEntryChannelId { get; init; }
+    public ulong RankReviewChannelId { get; init; }
+    public ulong[] RankReviewerRoleIds { get; init; } = [];
+    public bool RankApplicationsEnabled => RankEntryChannelId != 0 && RankReviewChannelId != 0 && RankReviewerRoleIds.Length > 0;
     public ulong GuestRoleId { get; init; }
     public bool HasGuildRole(IEnumerable<ulong> ids) => !ids.Contains(GuestRoleId) && ids.Any(RegisteredRoleIds.Contains);
     public string DataDirectory { get; init; } = "data";
@@ -102,6 +117,9 @@ public sealed class BotSettings
             throw new InvalidOperationException("Укажите действующие гильдейские роли для рассмотрения жалоб.");
         if (DungeonEntryChannelId != 0 && channelIds.Contains(DungeonEntryChannelId))
             throw new InvalidOperationException("Для создания групп укажите отдельный канал.");
+        if (RankApplicationsEnabled && (RankEntryChannelId == RankReviewChannelId || channelIds.Contains(RankEntryChannelId) ||
+            channelIds.Contains(RankReviewChannelId) || RankReviewerRoleIds.Any(id => id == 0 || id == GuildId || id == GuestRoleId || !RegisteredRoleIds.Contains(id))))
+            throw new InvalidOperationException("Укажите отдельные каналы и роли руководства для заявлений на повышение.");
     }
 }
 public sealed class RetentionService(IDbContextFactory<BotDatabase> factory, BotSettings settings, DiscordSocketClient client, EvidenceStore evidenceStore, OperationGate gate, ILogger<RetentionService> logger) : BackgroundService

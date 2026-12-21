@@ -303,6 +303,37 @@ public sealed class StorageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RankApplicationsPersistAndPreventDuplicateActiveRequests()
+    {
+        var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        await using var db = new BotDatabase(Options);
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE RankApplications");
+        await db.InitializeAsync();
+        await db.InitializeAsync();
+        var request = new RankApplication { UserId = 42, Nickname = "Орк", CurrentRank = "Гражданин", RequestedRank = "Ветеран", Reason = "Сверка ранга", CreatedAt = now };
+        request.Validate();
+        db.RankApplications.Add(request);
+        await db.SaveChangesAsync();
+        Assert.Throws<InvalidOperationException>(() => RankApplication.CheckEligibility(request, now));
+        Assert.Throws<InvalidOperationException>(() => request.Take(42));
+        request.Take(44);
+        Assert.Throws<InvalidOperationException>(() => request.Resolve(45, true, "Проверено", now));
+        request.Resolve(44, true, "Проверено", now);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var loaded = await db.RankApplications.SingleAsync();
+        Assert.Equal(RankApplicationStatus.Approved, loaded.Status);
+        Assert.Equal(44UL, loaded.ReviewerId);
+        Assert.Equal("Проверено", loaded.Decision);
+        Assert.Throws<InvalidOperationException>(() => RankApplication.CheckEligibility(loaded, now.AddDays(6)));
+        RankApplication.CheckEligibility(loaded, now.AddDays(7));
+        db.RankApplications.Add(new RankApplication { UserId = 42, CreatedAt = now.AddDays(7) });
+        await db.SaveChangesAsync();
+        db.RankApplications.Add(new RankApplication { UserId = 42, CreatedAt = now.AddDays(7) });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    [Fact]
     public async Task LegacyDatabaseIsUpgradedWithoutLosingExistingGroups()
     {
         await using var db = new BotDatabase(Options);
