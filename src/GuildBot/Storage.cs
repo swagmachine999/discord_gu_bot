@@ -72,6 +72,9 @@ public sealed class BotSettings
     public ulong ComplaintsWorkChannelId { get; init; }
     public ulong ComplaintsArchiveChannelId { get; init; }
     public ulong ReviewerRoleId { get; init; }
+    public ulong[] ComplaintStaffRoleIds { get; init; } = [];
+    public IEnumerable<ulong> ReviewerRoleIds => ComplaintStaffRoleIds.Append(ReviewerRoleId).Distinct();
+    public bool HasReviewerRole(IEnumerable<ulong> ids) => ids.Any(ReviewerRoleIds.Contains);
     public ulong DungeonEntryChannelId { get; init; }
     public ulong DungeonChannelId { get; init; }
     public ulong VoiceCategoryId { get; init; }
@@ -95,6 +98,8 @@ public sealed class BotSettings
             throw new InvalidOperationException("Укажите идентификаторы сервера, каналов и ролей.");
         if (channelIds.Distinct().Count() != channelIds.Length || ReviewerRoleId == GuildId || RegisteredRoleIds.Contains(GuildId) || RegisteredRoleIds.Contains(ReviewerRoleId) || RegisteredRoleIds.Distinct().Count() != RegisteredRoleIds.Length)
             throw new InvalidOperationException("Каналы должны быть разными, а регистрация и рассмотрение жалоб — отдельными ролями.");
+        if (ComplaintStaffRoleIds.Any(id => id == 0 || id == GuildId || id == GuestRoleId || !RegisteredRoleIds.Contains(id)))
+            throw new InvalidOperationException("Укажите действующие гильдейские роли для рассмотрения жалоб.");
         if (DungeonEntryChannelId != 0 && channelIds.Contains(DungeonEntryChannelId))
             throw new InvalidOperationException("Для создания групп укажите отдельный канал.");
     }
