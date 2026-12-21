@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace GuildBot;
 
-public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
+public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RankModule ranks, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
 {
     private bool _ready;
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -35,6 +35,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
                         if (DateTime.UtcNow >= nextComplaintCheck)
                         {
                             await complaints.ReconcileAsync();
+                            await ranks.ReconcileAsync();
                             nextComplaintCheck = DateTime.UtcNow.AddMinutes(2);
                         }
                     });
@@ -72,6 +73,8 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
             await guild.BulkOverwriteApplicationCommandAsync(modules.SelectMany(m => m.Commands).Cast<ApplicationCommandProperties>().ToArray());
             await complaints.ReconcileAsync(true);
             await dungeon.ReconcileAsync(true);
+            if (settings.RankApplicationsEnabled) await ranks.PublishPanelAsync();
+            await ranks.ReconcileAsync();
             _ready = true;
             logger.LogInformation("Бот готов.");
         });
@@ -131,6 +134,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         return (parts[0], parts[1]) switch
         {
             ("complaint", "entry" or "close" or "reject" or "wait") => true,
+            ("rank", "entry" or "approve" or "reject") => true,
             ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role" or "create-guild" or "guild") => true,
             _ => false
         };
