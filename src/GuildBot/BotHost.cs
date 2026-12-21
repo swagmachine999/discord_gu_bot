@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace GuildBot;
 
-public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RankModule ranks, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
+public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RankModule ranks, RaidModule raids, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
 {
     private bool _ready;
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -74,6 +74,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
             await complaints.ReconcileAsync(true);
             await dungeon.ReconcileAsync(true);
             if (settings.RankApplicationsEnabled) await ranks.PublishPanelAsync();
+            if (settings.RaidsEnabled) await raids.PublishPanelsAsync();
             await ranks.ReconcileAsync();
             _ready = true;
             logger.LogInformation("Бот готов.");
@@ -135,6 +136,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         {
             ("complaint", "entry" or "close" or "reject" or "wait") => true,
             ("rank", "entry" or "approve" or "reject") => true,
+            ("raid", "create" or "apply" or "class" or "role" or "select" or "entry") => true,
             ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role" or "create-guild" or "guild") => true,
             _ => false
         };
