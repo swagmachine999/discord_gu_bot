@@ -461,7 +461,12 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
         if (group.VoiceChannelId != 0) return;
         var guild = client.GetGuild(settings.GuildId) ?? throw new InvalidOperationException("Сервер не найден.");
         var dungeon = Catalog.Dungeons.Single(d => d.Id == group.DungeonId);
-        var room = await guild.CreateVoiceChannelAsync($"🏰 {dungeon.Name} · {group.Id}", properties =>
+        var restGuild = await client.Rest.GetGuildAsync(guild.Id);
+        var voiceChannels = await restGuild.GetVoiceChannelsAsync();
+        var roomNumber = DungeonRoomNumbering.Next(voiceChannels
+            .Where(channel => channel.CategoryId == settings.VoiceCategoryId)
+            .Select(channel => channel.Name));
+        var room = await guild.CreateVoiceChannelAsync($"🏰 {dungeon.Name} · {roomNumber}", properties =>
         {
             properties.CategoryId = settings.VoiceCategoryId;
             properties.UserLimit = 5;
