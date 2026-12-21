@@ -268,6 +268,18 @@ public sealed class StateTests
         Assert.False(group.RecruitmentExpired(DateTime.UtcNow));
     }
 
+    [Fact]
+    public void RegistrationAcceptsOnlyConfiguredMembershipRoles()
+    {
+        var settings = new BotSettings { RegisteredRoleIds = [10, 11, 12, 13, 14, 15], GuestRoleId = 15 };
+        Assert.True(settings.HasGuildRole([10]));
+        Assert.False(settings.HasGuildRole([15]));
+        Assert.False(settings.HasGuildRole([10, 15]));
+        Assert.All(settings.RegisteredRoleIds, id => Assert.True(settings.HasRegisteredRole([id, 100])));
+        Assert.False(settings.HasRegisteredRole([100, 101]));
+        Assert.False(settings.HasRegisteredRole([]));
+    }
+
     private static DungeonGroup Group() => new()
     {
         LeaderId = 1, LeaderNick = "Лидер", DungeonId = 14, CreatedAt = DateTime.UtcNow, Members = [new GroupMember { UserId = 1, Role = CombatRole.Tank }]
@@ -396,6 +408,37 @@ public sealed class StorageTests : IAsyncLifetime
         var commands = modules.SelectMany(m => m.Commands).ToList();
         Assert.Equal(14, commands.Count);
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task RaidApplicationsPersistAndRespectCapacity()
+    {
+        await using var db = new BotDatabase(Options);
+        await db.InitializeAsync();
+        var raid = new RaidRecruitment { RaidId = 1, LeaderId = 42, Schedule = "20:00 МСК", CreatedAt = DateTime.UtcNow };
+        for (ulong id = 1; id <= 11; id++)
+        {
+            var candidate = new RaidApplication { UserId = id, Nickname = $"Игрок{id}", Class = "Воин", Specialization = "Оружие", Role = CombatRole.Damage, Knowledge = RaidKnowledge.Studied, Gear = RaidGear.PartialPreRaid };
+            raid.Apply(candidate);
+            if (id <= 10) raid.Decide(candidate, RaidApplicationStatus.Accepted);
+        }
+        Assert.Throws<InvalidOperationException>(() => raid.Decide(raid.Applications.Last(), RaidApplicationStatus.Accepted));
+        raid.Decide(raid.Applications.Last(), RaidApplicationStatus.Reserve);
+        db.Raids.Add(raid);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var stored = await db.Raids.Include(r => r.Applications).SingleAsync();
+        Assert.Equal(10, stored.Applications.Count(a => a.Status == RaidApplicationStatus.Accepted));
+        Assert.Single(stored.Applications, a => a.Status == RaidApplicationStatus.Reserve);
+        Assert.All(stored.Applications, a => Assert.Equal(RaidGear.PartialPreRaid, a.Gear));
+    }
+
+    [Fact]
+    public void RaidCommandsAreValid()
+    {
+        using var discord = new DiscordSocketClient();
+        var module = new RaidModule(discord, new Factory(Options), new BotSettings { RaidLeaderRoleId = 1, RaidScheduleChannelId = 2, RaidEntryChannelId = 3, RaidReviewChannelId = 4 });
+        Assert.Equal(3, module.Commands.Count);
     }
 
     public Task DisposeAsync()

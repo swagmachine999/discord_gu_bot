@@ -34,7 +34,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
     ];
 
     private bool Reviewer(SocketInteraction interaction) => interaction.User is SocketGuildUser user &&
-        (user.GuildPermissions.Administrator || user.Roles.Any(r => r.Id == settings.ReviewerRoleId));
+        (user.GuildPermissions.Administrator || settings.HasReviewerRole(user.Roles.Select(r => r.Id)));
     private void RequireReviewer(SocketInteraction interaction) => DiscordSupport.Require(Reviewer(interaction), "Недостаточно прав для просмотра жалоб.");
     private static string Status(ComplaintStatus status) => status switch
     {
@@ -52,7 +52,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
                 case "жалоба": await CreateAsync(command, db); break;
                 case "жалобы": await SearchAsync(command, db); break;
                 case "доказательство": await AddEvidenceAsync(command, db); break;
-                case "материалы": await MaterialsAsync(command, db); break;
+                case "материалы": await MaterialsAsync(command, db, command.Number("номер")); break;
                 case "жалоба-история":
                     RequireReviewer(command);
                     var item = await FindAsync(db, command.Number("номер"));
@@ -96,6 +96,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
             await component.EnsureDeferredAsync();
             await using var db = await factory.CreateDbContextAsync();
             var complaint = await FindAsync(db, id);
+            if (parts[1] == "materials") { await MaterialsAsync(component, db, id); return true; }
             if (parts[1] == "take") complaint.Take(component.User.Id);
             else if (parts[1] == "reopen")
             {
@@ -198,10 +199,10 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
         await PublishAsync(db, complaint);
         await command.ReplyAsync("Файл сохранён.");
     }
-    private async Task MaterialsAsync(SocketSlashCommand command, BotDatabase db)
+    private async Task MaterialsAsync(SocketInteraction command, BotDatabase db, int id)
     {
         RequireReviewer(command);
-        var complaint = await FindAsync(db, command.Number("номер"));
+        var complaint = await FindAsync(db, id);
         if (complaint.Evidence.Count == 0) { await command.ReplyAsync("Сохранённых доказательств нет."); return; }
         foreach (var evidence in complaint.Evidence)
         {
@@ -213,7 +214,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
     {
         DiscordSupport.Require(DiscordSupport.IsAdmin(command), "Требуются права администратора.");
         var reviewer = command.Option("сотрудник") as SocketGuildUser;
-        DiscordSupport.Require(reviewer != null && (reviewer.GuildPermissions.Administrator || reviewer.Roles.Any(r => r.Id == settings.ReviewerRoleId)), "У участника нет прав рассмотрения жалоб.");
+        DiscordSupport.Require(reviewer != null && (reviewer.GuildPermissions.Administrator || settings.HasReviewerRole(reviewer.Roles.Select(r => r.Id))), "У участника нет прав рассмотрения жалоб.");
         var complaint = await FindAsync(db, command.Number("номер"));
         complaint.Reassign(command.User.Id, reviewer!.Id);
         await db.SaveChangesAsync();
@@ -236,7 +237,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
             .WithDescription(complaint.Description).AddField("Файлы", $"{complaint.Evidence.Count} · /материалы номер:{complaint.Id}")
             .WithTimestamp(complaint.CreatedAt);
         if (!string.IsNullOrEmpty(complaint.Decision)) embed.AddField("Решение", complaint.Decision);
-        var buttons = new ComponentBuilder();
+        var buttons = new ComponentBuilder().WithButton($"📎 Материалы ({complaint.Evidence.Count})", $"complaint:materials:{complaint.Id}", ButtonStyle.Secondary);
         if (complaint.IsClosed) buttons.WithButton("Открыть повторно", $"complaint:reopen:{complaint.Id}", ButtonStyle.Secondary);
         else buttons.WithButton("Взять в работу", $"complaint:take:{complaint.Id}", ButtonStyle.Primary)
             .WithButton("Нужна информация", $"complaint:wait:{complaint.Id}", ButtonStyle.Secondary)
@@ -249,8 +250,8 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
         }
         var previousChannel = complaint.ChannelId;
         var previousMessage = complaint.MessageId;
-        var message = await channel.SendMessageAsync(complaint.Status == ComplaintStatus.New ? $"<@&{settings.ReviewerRoleId}>" : "", embed:embed.Build(), components:buttons.Build(),
-            allowedMentions:complaint.Status == ComplaintStatus.New ? new AllowedMentions { RoleIds = [settings.ReviewerRoleId] } : AllowedMentions.None);
+        var message = await channel.SendMessageAsync(complaint.Status == ComplaintStatus.New ? string.Join(" ", settings.ReviewerRoleIds.Select(id => $"<@&{id}>")) : "", embed:embed.Build(), components:buttons.Build(),
+            allowedMentions:complaint.Status == ComplaintStatus.New ? new AllowedMentions { RoleIds = settings.ReviewerRoleIds.ToList() } : AllowedMentions.None);
         complaint.ChannelId = channelId;
         complaint.MessageId = message.Id;
         await db.SaveChangesAsync();
@@ -266,7 +267,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
         foreach (var overwrite in channel.PermissionOverwrites.Where(p => p.Permissions.ViewChannel == PermValue.Allow))
         {
             var allowed = overwrite.TargetType == PermissionTarget.Role
-                ? overwrite.TargetId == settings.ReviewerRoleId || channel.Guild.GetRole(overwrite.TargetId)?.Permissions.Administrator == true
+                ? settings.ReviewerRoleIds.Contains(overwrite.TargetId) || channel.Guild.GetRole(overwrite.TargetId)?.Permissions.Administrator == true
                 : overwrite.TargetId == channel.Guild.CurrentUser.Id || channel.Guild.GetUser(overwrite.TargetId)?.GuildPermissions.Administrator == true;
             DiscordSupport.Require(allowed, "Канал жалоб открыт посторонней роли или участнику. Исправьте доступ.");
         }
@@ -275,7 +276,7 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
     public void ValidateConfiguration()
     {
         var guild = client.GetGuild(settings.GuildId) ?? throw new InvalidOperationException("Сервер не найден.");
-        DiscordSupport.Require(guild.GetRole(settings.ReviewerRoleId) != null, "Роль рассмотрения жалоб не найдена.");
+        DiscordSupport.Require(settings.ReviewerRoleIds.All(id => guild.GetRole(id) != null), "Роль рассмотрения жалоб не найдена.");
         DiscordSupport.Require(Channel(settings.ComplaintsEntryChannelId).Guild.Id == guild.Id, "Приёмная должна быть на настроенном сервере.");
         foreach (var channelId in new[] { settings.ComplaintsInboxChannelId, settings.ComplaintsWorkChannelId, settings.ComplaintsArchiveChannelId })
         {
@@ -285,10 +286,10 @@ public sealed class ComplaintModule(DiscordSocketClient client, IDbContextFactor
         }
     }
 
-    public async Task ReconcileAsync()
+    public async Task ReconcileAsync(bool refreshAll = false)
     {
         await using var db = await factory.CreateDbContextAsync();
-        var missing = await db.Complaints.Include(c => c.Evidence).Where(c => c.MessageId == 0 ||
+        var missing = await db.Complaints.Include(c => c.Evidence).Where(c => refreshAll || c.MessageId == 0 ||
             c.Status == ComplaintStatus.New && c.ChannelId != settings.ComplaintsInboxChannelId ||
             (c.Status == ComplaintStatus.Closed || c.Status == ComplaintStatus.Rejected) && c.ChannelId != settings.ComplaintsArchiveChannelId ||
             (c.Status == ComplaintStatus.InProgress || c.Status == ComplaintStatus.Waiting) && c.ChannelId != settings.ComplaintsWorkChannelId).ToListAsync();
