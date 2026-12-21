@@ -8,6 +8,16 @@ namespace GuildBot.Tests;
 public sealed class StateTests
 {
     [Fact]
+    public void DungeonRoomsUseCurrentChannelNumbers()
+    {
+        Assert.Equal(1L, DungeonRoomNumbering.Next([]));
+        Assert.Equal(3L, DungeonRoomNumbering.Next(["🏰 Огненная Пропасть · 1", "🏰 Гномреган · 2"]));
+        Assert.Equal(5L, DungeonRoomNumbering.Next(["🏰 Даларан · 4", "🏰 Огненная Пропасть · 1"]));
+        Assert.Equal(14L, DungeonRoomNumbering.Next(["🏰 Огненная Пропасть · 13"]));
+        Assert.Equal(1L, DungeonRoomNumbering.Next(["Общение · 100", "🏰 Чертоги танов", "🏰 Гномреган · 0"]));
+    }
+
+    [Fact]
     public void ComplaintFormAllowsOptionalImageAndVideoAttachments()
     {
         var form = ComplaintForm.Build();
