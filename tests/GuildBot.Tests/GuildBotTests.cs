@@ -469,7 +469,9 @@ public sealed class StorageTests : IAsyncLifetime
     {
         using var discord = new DiscordSocketClient();
         var module = new RaidModule(discord, new Factory(Options), new BotSettings { RaidLeaderRoleId = 1, RaidScheduleChannelId = 2, RaidEntryChannelId = 3, RaidReviewChannelId = 4 });
-        Assert.Equal(3, module.Commands.Count);
+        Assert.Equal(4, module.Commands.Count);
+        Assert.Equal("raid:create-form", RaidForms.Create().CustomId);
+        Assert.Equal("raid:form:15:0:Tank", RaidForms.Apply(15, 0, CombatRole.Tank).CustomId);
     }
 
     public Task DisposeAsync()

@@ -92,6 +92,8 @@ public sealed class BotSettings
     public ulong[] RegisteredRoleIds { get; init; } = [];
     public ulong RaidLeaderRoleId { get; init; }
     public ulong RaidScheduleChannelId { get; init; }
+    public ulong RaidCreateChannelId { get; init; }
+    public ulong RaidCreateChannel => RaidCreateChannelId == 0 ? RaidScheduleChannelId : RaidCreateChannelId;
     public ulong RaidEntryChannelId { get; init; }
     public ulong RaidReviewChannelId { get; init; }
     public bool RaidsEnabled => RaidLeaderRoleId != 0 && RaidScheduleChannelId != 0 && RaidEntryChannelId != 0 && RaidReviewChannelId != 0;
