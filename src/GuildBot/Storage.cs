@@ -14,6 +14,8 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
     public DbSet<Evidence> Evidence => Set<Evidence>();
     public DbSet<DungeonGroup> Groups => Set<DungeonGroup>();
     public DbSet<GroupApplication> Applications => Set<GroupApplication>();
+    public DbSet<RaidRecruitment> Raids => Set<RaidRecruitment>();
+    public DbSet<RaidApplication> RaidApplications => Set<RaidApplication>();
     public async Task InitializeAsync()
     {
         await Database.EnsureCreatedAsync();
@@ -33,6 +35,20 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
                     await command.ExecuteNonQueryAsync();
                 }
             }
+            await Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS Raids (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT, RaidId INTEGER NOT NULL,
+                    LeaderId INTEGER NOT NULL, Schedule TEXT NOT NULL, Description TEXT NOT NULL,
+                    CreatedAt TEXT NOT NULL, ClosedAt TEXT NULL, MessageId INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS RaidApplications (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT, RaidRecruitmentId INTEGER NOT NULL,
+                    UserId INTEGER NOT NULL, Nickname TEXT NOT NULL, Class TEXT NOT NULL,
+                    Specialization TEXT NOT NULL, Role INTEGER NOT NULL, Knowledge INTEGER NOT NULL,
+                    Gear INTEGER NOT NULL, Status INTEGER NOT NULL, ReviewMessageId INTEGER NOT NULL,
+                    DirectChannelId INTEGER NOT NULL, DirectMessageId INTEGER NOT NULL,
+                    FOREIGN KEY (RaidRecruitmentId) REFERENCES Raids (Id) ON DELETE CASCADE);
+                CREATE INDEX IF NOT EXISTS IX_RaidApplications_RaidRecruitmentId ON RaidApplications (RaidRecruitmentId);
+                """);
             await transaction.CommitAsync();
         }
         finally { await Database.CloseConnectionAsync(); }
@@ -40,6 +56,7 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
+        builder.Entity<RaidRecruitment>().Ignore(r => r.Definition).HasMany(r => r.Applications).WithOne().HasForeignKey(a => a.RaidRecruitmentId);
         builder.Entity<Complaint>().HasIndex(c => c.ReporterId);
         builder.Entity<Complaint>().HasIndex(c => c.AccusedId);
         builder.Entity<DungeonGroup>().HasMany(g => g.Members).WithOne().HasForeignKey(m => m.DungeonGroupId);
@@ -59,6 +76,13 @@ public sealed class BotSettings
     public ulong DungeonChannelId { get; init; }
     public ulong VoiceCategoryId { get; init; }
     public ulong[] RegisteredRoleIds { get; init; } = [];
+    public ulong RaidLeaderRoleId { get; init; }
+    public ulong RaidScheduleChannelId { get; init; }
+    public ulong RaidEntryChannelId { get; init; }
+    public ulong RaidReviewChannelId { get; init; }
+    public bool RaidsEnabled => RaidLeaderRoleId != 0 && RaidScheduleChannelId != 0 && RaidEntryChannelId != 0 && RaidReviewChannelId != 0;
+    public ulong GuestRoleId { get; init; }
+    public bool HasGuildRole(IEnumerable<ulong> ids) => !ids.Contains(GuestRoleId) && ids.Any(RegisteredRoleIds.Contains);
     public string DataDirectory { get; init; } = "data";
     public ulong DungeonEntryChannel => DungeonEntryChannelId == 0 ? DungeonChannelId : DungeonEntryChannelId;
 
@@ -67,7 +91,7 @@ public sealed class BotSettings
     public void Validate()
     {
         var channelIds = new[] { ComplaintsEntryChannelId, ComplaintsInboxChannelId, ComplaintsWorkChannelId, ComplaintsArchiveChannelId, DungeonChannelId, VoiceCategoryId };
-        if (GuildId == 0 || ReviewerRoleId == 0 || RegisteredRoleIds.Length == 0 || RegisteredRoleIds.Any(id => id == 0) || channelIds.Any(id => id == 0))
+        if (GuestRoleId == 0 || !RegisteredRoleIds.Contains(GuestRoleId) || GuildId == 0 || ReviewerRoleId == 0 || RegisteredRoleIds.Length == 0 || RegisteredRoleIds.Any(id => id == 0) || channelIds.Any(id => id == 0))
             throw new InvalidOperationException("Укажите идентификаторы сервера, каналов и ролей.");
         if (channelIds.Distinct().Count() != channelIds.Length || ReviewerRoleId == GuildId || RegisteredRoleIds.Contains(GuildId) || RegisteredRoleIds.Contains(ReviewerRoleId) || RegisteredRoleIds.Distinct().Count() != RegisteredRoleIds.Length)
             throw new InvalidOperationException("Каналы должны быть разными, а регистрация и рассмотрение жалоб — отдельными ролями.");

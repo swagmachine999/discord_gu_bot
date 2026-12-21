@@ -70,7 +70,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
             complaints.ValidateConfiguration();
             dungeon.ValidateConfiguration();
             await guild.BulkOverwriteApplicationCommandAsync(modules.SelectMany(m => m.Commands).Cast<ApplicationCommandProperties>().ToArray());
-            await complaints.ReconcileAsync();
+            await complaints.ReconcileAsync(true);
             await dungeon.ReconcileAsync(true);
             _ready = true;
             logger.LogInformation("Бот готов.");
@@ -84,7 +84,7 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
     }
     private async Task HandleAsync(SocketInteraction interaction)
     {
-        if (interaction.GuildId != settings.GuildId && !(interaction is SocketMessageComponent component && interaction.GuildId == null && component.Data.CustomId.StartsWith("dungeon:")))
+        if (interaction.GuildId != settings.GuildId && !(interaction is SocketMessageComponent component && interaction.GuildId == null && (component.Data.CustomId.StartsWith("dungeon:") || component.Data.CustomId.StartsWith("raid:"))))
             return;
         try
         {
