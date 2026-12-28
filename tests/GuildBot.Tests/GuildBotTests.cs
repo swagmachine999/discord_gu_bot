@@ -313,6 +313,43 @@ public sealed class StorageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CharacterNamesSurviveUpgradeAndAllowOneOffOverrides()
+    {
+        await using var db = new BotDatabase(Options);
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE CharacterProfiles");
+        db.RankApplications.Add(new RankApplication { UserId = 42, Nickname = "Архив" });
+        await db.SaveChangesAsync();
+        await db.InitializeAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CharacterNames.ResolveAsync(db, 42, ""));
+        var profile = new CharacterProfile { UserId = 42 };
+        var now = DateTime.UtcNow;
+        profile.SetName("  Громмаш ", now);
+        db.CharacterProfiles.Add(profile);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.InitializeAsync();
+        Assert.Equal("Запасной", await CharacterNames.ResolveAsync(db, 42, " Запасной "));
+        Assert.Equal("Громмаш", await CharacterNames.ResolveAsync(db, 42, ""));
+        Assert.Null(await CharacterNames.FindAsync(new Factory(Options), 43));
+        Assert.Equal("Архив", (await db.RankApplications.SingleAsync()).Nickname);
+    }
+
+    [Fact]
+    public void CharacterNameCanBeRetriedWithoutExtendingCooldown()
+    {
+        var profile = new CharacterProfile();
+        var now = DateTime.UtcNow;
+        foreach (var invalid in new[] { " ", "а", "@everyone", "Игрок 1", new string('а', 33) })
+            Assert.Throws<InvalidOperationException>(() => profile.SetName(invalid, now));
+        profile.SetName("Thrall", now);
+        profile.SetName("Thrall", now.AddHours(12));
+        Assert.Throws<InvalidOperationException>(() => profile.SetName("Волджин", now.AddHours(23)));
+        Assert.Equal("Thrall", profile.Name);
+        profile.SetName("Волджин", now.AddDays(1));
+        Assert.Equal("Волджин", profile.Name);
+    }
+
+    [Fact]
     public async Task RankApplicationsPersistAndPreventDuplicateActiveRequests()
     {
         var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
@@ -445,9 +482,11 @@ public sealed class StorageTests : IAsyncLifetime
         using var discord = new DiscordSocketClient();
         var settings = new BotSettings { DataDirectory = _directory };
         var factory = new Factory(Options);
-        var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
+        var modules = new IDiscordModule[] { new CharacterModule(discord, factory, settings), new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
         var commands = modules.SelectMany(m => m.Commands).ToList();
-        Assert.Equal(14, commands.Count);
+        Assert.Equal(16, commands.Count);
+        Assert.Contains(commands, command => command.Name.Value == "ник");
+        Assert.DoesNotContain(commands, command => command.Name.Value.StartsWith("повышение"));
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
     }
 
