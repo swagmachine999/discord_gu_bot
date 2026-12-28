@@ -16,6 +16,7 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
     public DbSet<GroupApplication> Applications => Set<GroupApplication>();
     public DbSet<RaidRecruitment> Raids => Set<RaidRecruitment>();
     public DbSet<RaidApplication> RaidApplications => Set<RaidApplication>();
+    public DbSet<CharacterProfile> CharacterProfiles => Set<CharacterProfile>();
     public DbSet<RankApplication> RankApplications => Set<RankApplication>();
     public async Task InitializeAsync()
     {
@@ -49,6 +50,7 @@ public sealed class BotDatabase(DbContextOptions<BotDatabase> options) : DbConte
                     DirectChannelId INTEGER NOT NULL, DirectMessageId INTEGER NOT NULL,
                     FOREIGN KEY (RaidRecruitmentId) REFERENCES Raids (Id) ON DELETE CASCADE);
                 CREATE INDEX IF NOT EXISTS IX_RaidApplications_RaidRecruitmentId ON RaidApplications (RaidRecruitmentId);
+                CREATE TABLE IF NOT EXISTS CharacterProfiles (UserId INTEGER PRIMARY KEY, Name TEXT NOT NULL, ChangedAt TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS RankApplications (
                     Id INTEGER PRIMARY KEY AUTOINCREMENT, UserId INTEGER NOT NULL,
                     Nickname TEXT NOT NULL, CurrentRank TEXT NOT NULL, RequestedRank TEXT NOT NULL,
@@ -97,10 +99,10 @@ public sealed class BotSettings
     public ulong RaidEntryChannelId { get; init; }
     public ulong RaidReviewChannelId { get; init; }
     public bool RaidsEnabled => RaidLeaderRoleId != 0 && RaidScheduleChannelId != 0 && RaidEntryChannelId != 0 && RaidReviewChannelId != 0;
+    public ulong CharacterChannelId { get; init; }
+    public ulong NamePanelChannel => CharacterChannelId == 0 ? RankEntryChannelId : CharacterChannelId;
     public ulong RankEntryChannelId { get; init; }
     public ulong RankReviewChannelId { get; init; }
-    public ulong[] RankReviewerRoleIds { get; init; } = [];
-    public bool RankApplicationsEnabled => RankEntryChannelId != 0 && RankReviewChannelId != 0 && RankReviewerRoleIds.Length > 0;
     public ulong GuestRoleId { get; init; }
     public bool HasGuildRole(IEnumerable<ulong> ids) => !ids.Contains(GuestRoleId) && ids.Any(RegisteredRoleIds.Contains);
     public string DataDirectory { get; init; } = "data";
@@ -119,9 +121,9 @@ public sealed class BotSettings
             throw new InvalidOperationException("Укажите действующие гильдейские роли для рассмотрения жалоб.");
         if (DungeonEntryChannelId != 0 && channelIds.Contains(DungeonEntryChannelId))
             throw new InvalidOperationException("Для создания групп укажите отдельный канал.");
-        if (RankApplicationsEnabled && (RankEntryChannelId == RankReviewChannelId || channelIds.Contains(RankEntryChannelId) ||
-            channelIds.Contains(RankReviewChannelId) || RankReviewerRoleIds.Any(id => id == 0 || id == GuildId || id == GuestRoleId || !RegisteredRoleIds.Contains(id))))
-            throw new InvalidOperationException("Укажите отдельные каналы и роли руководства для заявлений на повышение.");
+        if (NamePanelChannel != 0 && (channelIds.Contains(NamePanelChannel) || NamePanelChannel == DungeonEntryChannelId ||
+            NamePanelChannel == RankReviewChannelId || new[] { RaidScheduleChannelId, RaidEntryChannelId, RaidReviewChannelId, RaidCreateChannelId }.Contains(NamePanelChannel)))
+            throw new InvalidOperationException("Для игровых имён укажите отдельный канал.");
     }
 }
 public sealed class RetentionService(IDbContextFactory<BotDatabase> factory, BotSettings settings, DiscordSocketClient client, EvidenceStore evidenceStore, OperationGate gate, ILogger<RetentionService> logger) : BackgroundService

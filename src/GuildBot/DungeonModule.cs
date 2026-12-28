@@ -10,10 +10,10 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     [
         new SlashCommandBuilder().WithName("группа").WithDescription("Создать сбор в подземелье")
             .AddOption(new SlashCommandOptionBuilder().WithName("подземелье").WithDescription("Выберите подземелье").WithType(ApplicationCommandOptionType.Integer).WithRequired(true).WithAutocomplete(true))
-            .AddOption("ник", ApplicationCommandOptionType.String, "Игровой ник лидера", isRequired:true, maxLength:60)
             .AddOption("уровень", ApplicationCommandOptionType.Integer, "Уровень персонажа", isRequired:true, minValue:1, maxValue:60)
             .AddOption(DiscordSupport.ClassOption()).AddOption("специализация", ApplicationCommandOptionType.String, "Специализация", isRequired:true, maxLength:60)
             .AddOption(DiscordSupport.LocalizedRoleOption())
+            .AddOption("ник", ApplicationCommandOptionType.String, "Другой персонаж", maxLength:60)
             .AddOption("танк", ApplicationCommandOptionType.User, "Уже есть танк")
             .AddOption("хил", ApplicationCommandOptionType.User, "Уже есть хил")
             .AddOption("дд1", ApplicationCommandOptionType.User, "Уже есть ДД")
@@ -92,6 +92,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             var specialization = createModal.ModalText("specialization").Trim();
             Catalog.ValidateCharacter(level, characterClass, specialization);
             await using var db = await factory.CreateDbContextAsync();
+            await CharacterNames.RequireMemberNameAsync(db, settings, createModal);
             var group = await NewGroupAsync(db, createModal.User.Id, int.Parse(parts[2]), createModal.ModalText("nick"), level, characterClass, specialization, Enum.Parse<CombatRole>(parts[4]), GuildName(createModal.User));
             await PersistNewGroupAsync(db, group);
             await createModal.ReplyAsync(GroupCreatedText(group, settings));
@@ -154,7 +155,7 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
             var selectedRole = action is "create-guild" or "guild" ? segments[4] : component.Data.Values.Single();
             var modalForm = new ModalBuilder().WithTitle(creating ? "Создание группы" : "Заявка в группу")
                 .WithCustomId($"dungeon:{(creating ? "create-form" : "form")}:{id}:{segments[3]}:{selectedRole}");
-            if (creating) modalForm.AddTextInput("Игровой ник лидера", "nick", maxLength:60, required:true);
+            if (creating) modalForm.AddTextInput("Игровой ник лидера", "nick", value:await CharacterNames.FindAsync(factory, component.User.Id), maxLength:60, required:true);
             modalForm.AddTextInput("Уровень", "level", maxLength:2, required:true)
                 .AddTextInput("Специализация", "specialization", maxLength:60, required:true);
             await component.RespondWithModalAsync(modalForm.Build());
@@ -301,11 +302,12 @@ public sealed class DungeonModule(DiscordSocketClient client, IDbContextFactory<
     private async Task CreateAsync(SocketSlashCommand command, BotDatabase db)
     {
         DiscordSupport.Require(command.ChannelId == settings.DungeonEntryChannel && CanCreate(command), $"Создавайте группы в <#{settings.DungeonEntryChannel}> после регистрации.");
+        await CharacterNames.RequireMemberNameAsync(db, settings, command);
         var characterClass = command.Text("класс");
         var specialization = command.Text("специализация").Trim();
         var level = command.Number("уровень");
         Catalog.ValidateCharacter(level, characterClass, specialization);
-        var group = await NewGroupAsync(db, command.User.Id, command.Number("подземелье"), command.Text("ник"), level, characterClass, specialization, Enum.Parse<CombatRole>(command.Text("роль")), GuildName(command.User));
+        var group = await NewGroupAsync(db, command.User.Id, command.Number("подземелье"), await CharacterNames.ResolveAsync(db, command.User.Id, command.Text("ник")), level, characterClass, specialization, Enum.Parse<CombatRole>(command.Text("роль")), GuildName(command.User));
         foreach (var (option, role) in new[] { ("танк", CombatRole.Tank), ("хил", CombatRole.Healer), ("дд1", CombatRole.Damage), ("дд2", CombatRole.Damage), ("дд3", CombatRole.Damage) })
         {
             if (command.Option(option) is not SocketGuildUser user) continue;
