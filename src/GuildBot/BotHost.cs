@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace GuildBot;
 
-public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, CharacterModule characters, RaidModule raids, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
+public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RaidModule raids, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
 {
     private bool _ready;
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -72,7 +72,6 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
             await guild.BulkOverwriteApplicationCommandAsync(modules.SelectMany(m => m.Commands).Cast<ApplicationCommandProperties>().ToArray());
             await complaints.ReconcileAsync(true);
             await dungeon.ReconcileAsync(true);
-            if (settings.NamePanelChannel != 0) await characters.PublishPanelAsync();
             if (settings.RaidsEnabled) await raids.PublishPanelsAsync();
             _ready = true;
             logger.LogInformation("Бот готов.");
@@ -126,7 +125,6 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
 
     private static bool IsImmediateInteraction(SocketInteraction interaction)
     {
-        if (interaction is SocketSlashCommand { CommandName: "ник" }) return true;
         if (interaction is SocketAutocompleteInteraction) return true;
         if (interaction is not SocketMessageComponent component) return false;
         var parts = component.Data.CustomId.Split(':');
@@ -134,7 +132,6 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         return (parts[0], parts[1]) switch
         {
             ("complaint", "entry" or "close" or "reject" or "wait") => true,
-            ("character", "entry") or ("rank", "entry") => true,
             ("raid", "create" or "apply" or "class" or "role" or "select" or "entry") => true,
             ("dungeon", "entry" or "apply" or "class" or "role" or "create-dungeon" or "create-class" or "create-role" or "create-guild" or "guild") => true,
             _ => false

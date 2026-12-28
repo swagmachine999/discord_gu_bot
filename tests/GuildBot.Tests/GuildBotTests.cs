@@ -313,40 +313,19 @@ public sealed class StorageTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CharacterNamesSurviveUpgradeAndAllowOneOffOverrides()
+    public async Task UpgradeKeepsExistingRequestsWithoutRequiringProfiles()
     {
         await using var db = new BotDatabase(Options);
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE CharacterProfiles");
+        await db.Database.ExecuteSqlRawAsync("CREATE TABLE CharacterProfiles (UserId INTEGER PRIMARY KEY, Name TEXT NOT NULL, ChangedAt TEXT NOT NULL)");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO CharacterProfiles VALUES (42, 'Thrall', CURRENT_TIMESTAMP)");
         db.RankApplications.Add(new RankApplication { UserId = 42, Nickname = "Архив" });
         await db.SaveChangesAsync();
-        await db.InitializeAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => CharacterNames.ResolveAsync(db, 42, ""));
-        var profile = new CharacterProfile { UserId = 42 };
-        var now = DateTime.UtcNow;
-        profile.SetName("  Громмаш ", now);
-        db.CharacterProfiles.Add(profile);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
-        await db.InitializeAsync();
-        Assert.Equal("Запасной", await CharacterNames.ResolveAsync(db, 42, " Запасной "));
-        Assert.Equal("Громмаш", await CharacterNames.ResolveAsync(db, 42, ""));
-        Assert.Null(await CharacterNames.FindAsync(new Factory(Options), 43));
-        Assert.Equal("Архив", (await db.RankApplications.SingleAsync()).Nickname);
-    }
 
-    [Fact]
-    public void CharacterNameCanBeRetriedWithoutExtendingCooldown()
-    {
-        var profile = new CharacterProfile();
-        var now = DateTime.UtcNow;
-        foreach (var invalid in new[] { " ", "а", "@everyone", "Игрок 1", new string('а', 33) })
-            Assert.Throws<InvalidOperationException>(() => profile.SetName(invalid, now));
-        profile.SetName("Thrall", now);
-        profile.SetName("Thrall", now.AddHours(12));
-        Assert.Throws<InvalidOperationException>(() => profile.SetName("Волджин", now.AddHours(23)));
-        Assert.Equal("Thrall", profile.Name);
-        profile.SetName("Волджин", now.AddDays(1));
-        Assert.Equal("Волджин", profile.Name);
+        await db.InitializeAsync();
+        await db.InitializeAsync();
+
+        Assert.Equal("Архив", (await db.RankApplications.SingleAsync()).Nickname);
+        Assert.DoesNotContain(db.Model.GetEntityTypes(), entity => entity.GetTableName() == "CharacterProfiles");
     }
 
     [Fact]
@@ -482,10 +461,12 @@ public sealed class StorageTests : IAsyncLifetime
         using var discord = new DiscordSocketClient();
         var settings = new BotSettings { DataDirectory = _directory };
         var factory = new Factory(Options);
-        var modules = new IDiscordModule[] { new CharacterModule(discord, factory, settings), new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
+        var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
         var commands = modules.SelectMany(m => m.Commands).ToList();
-        Assert.Equal(16, commands.Count);
-        Assert.Contains(commands, command => command.Name.Value == "ник");
+        Assert.Equal(14, commands.Count);
+        Assert.DoesNotContain(commands, command => command.Name.Value is "ник" or "ник-панель");
+        var group = Assert.Single(commands, command => command.Name.Value == "группа");
+        Assert.True(Assert.Single(group.Options.Value, option => option.Name == "ник").IsRequired);
         Assert.DoesNotContain(commands, command => command.Name.Value.StartsWith("повышение"));
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
     }
@@ -519,6 +500,8 @@ public sealed class StorageTests : IAsyncLifetime
         using var discord = new DiscordSocketClient();
         var module = new RaidModule(discord, new Factory(Options), new BotSettings { RaidLeaderRoleId = 1, RaidScheduleChannelId = 2, RaidEntryChannelId = 3, RaidReviewChannelId = 4 });
         Assert.Equal(4, module.Commands.Count);
+        var apply = Assert.Single(module.Commands, command => command.Name.Value == "рейд-заявка");
+        Assert.True(Assert.Single(apply.Options.Value, option => option.Name == "ник").IsRequired);
         Assert.Equal("raid:create-form", RaidForms.Create().CustomId);
         Assert.Equal("raid:form:15:0:Tank", RaidForms.Apply(15, 0, CombatRole.Tank).CustomId);
     }

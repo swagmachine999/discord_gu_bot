@@ -18,12 +18,10 @@ builder.Services.AddHttpClient("evidence").ConfigurePrimaryHttpMessageHandler(()
 builder.Services.AddSingleton<EvidenceStore>();
 builder.Services.AddSingleton<ComplaintModule>();
 builder.Services.AddSingleton<DungeonModule>();
-builder.Services.AddSingleton<CharacterModule>();
 builder.Services.AddSingleton<RaidModule>();
 builder.Services.AddSingleton<IDiscordModule>(p => p.GetRequiredService<ComplaintModule>());
 builder.Services.AddSingleton<IDiscordModule>(p => p.GetRequiredService<DungeonModule>());
 builder.Services.AddSingleton<IDiscordModule>(p => p.GetRequiredService<RaidModule>());
-builder.Services.AddSingleton<IDiscordModule>(p => p.GetRequiredService<CharacterModule>());
 builder.Services.AddHostedService<BotHost>();
 builder.Services.AddHostedService<RetentionService>();
 using var host = builder.Build();
