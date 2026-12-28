@@ -13,8 +13,9 @@ public sealed class RaidModule(DiscordSocketClient client, IDbContextFactory<Bot
             .AddOption("условия", ApplicationCommandOptionType.String, "Требования и условия добычи", maxLength:500).Build(),
         new SlashCommandBuilder().WithName("рейд-заявка").WithDescription("Подать заявку на рейд")
             .AddOption(new SlashCommandOptionBuilder().WithName("номер").WithDescription("Выберите открытый рейд").WithType(ApplicationCommandOptionType.Integer).WithAutocomplete(true).WithRequired(true))
+            .AddOption("ник", ApplicationCommandOptionType.String, "Игровой ник", isRequired:true, maxLength:60)
             .AddOption("уровень", ApplicationCommandOptionType.Integer, "Подтвердите 60 уровень", isRequired:true, minValue:60, maxValue:60).AddOption(DiscordSupport.ClassOption()).AddOption("специализация", ApplicationCommandOptionType.String, "Специализация", isRequired:true, maxLength:60)
-            .AddOption(DiscordSupport.LocalizedRoleOption()).AddOption(KnowledgeChoice()).AddOption(GearChoice()).AddOption("ник", ApplicationCommandOptionType.String, "Другой персонаж", maxLength:60).Build(),
+            .AddOption(DiscordSupport.LocalizedRoleOption()).AddOption(KnowledgeChoice()).AddOption(GearChoice()).Build(),
         new SlashCommandBuilder().WithName("рейд-закрыть").WithDescription("Закрыть запись на рейд")
             .AddOption("номер", ApplicationCommandOptionType.Integer, "Номер сбора", isRequired:true, minValue:1).Build(),
         new SlashCommandBuilder().WithName("рейд-панели").WithDescription("Опубликовать панели рейдов")
@@ -109,10 +110,9 @@ public sealed class RaidModule(DiscordSocketClient client, IDbContextFactory<Bot
             DiscordSupport.Require(command.User is SocketGuildUser member && (member.GuildPermissions.Administrator || settings.HasRegisteredRole(member.Roles.Select(r => r.Id))), "Сначала пройдите регистрацию.");
             DiscordSupport.Require(PrivateReviewChannel(), "Канал управления рейдами должен быть закрыт.");
             DiscordSupport.Require(command.Number("уровень") == 60, "Для рейда требуется 60 уровень.");
-            await CharacterNames.RequireMemberNameAsync(db, settings, command);
             var candidate = new RaidApplication
             {
-                UserId = command.User.Id, Nickname = await CharacterNames.ResolveAsync(db, command.User.Id, command.Text("ник")), Class = command.Text("класс"),
+                UserId = command.User.Id, Nickname = command.Text("ник").Trim(), Class = command.Text("класс"),
                 Specialization = command.Text("специализация").Trim(), Role = Enum.Parse<CombatRole>(command.Text("роль")),
                 Knowledge = Enum.Parse<RaidKnowledge>(command.Text("тактики")), Gear = Enum.Parse<RaidGear>(command.Text("экипировка"))
             };
@@ -196,7 +196,7 @@ public sealed class RaidModule(DiscordSocketClient client, IDbContextFactory<Bot
             await component.UpdateAsync(message => { message.Content = "Выберите роль в рейде."; message.Components = new ComponentBuilder().WithSelectMenu(select).Build(); });
             return true;
         }
-        await component.RespondWithModalAsync(RaidForms.Apply(id, int.Parse(parts[3]), Enum.Parse<CombatRole>(component.Data.Values.Single()), await CharacterNames.FindAsync(factory, component.User.Id)));
+        await component.RespondWithModalAsync(RaidForms.Apply(id, int.Parse(parts[3]), Enum.Parse<CombatRole>(component.Data.Values.Single())));
         return true;
     }
 
@@ -215,7 +215,6 @@ public sealed class RaidModule(DiscordSocketClient client, IDbContextFactory<Bot
         var raid = await FindAsync(db, int.Parse(parts[2]));
         var index = int.Parse(parts[3]);
         DiscordSupport.Require(index >= 0 && index < Catalog.Classes.Length, "Выберите класс.");
-        await CharacterNames.RequireMemberNameAsync(db, settings, modal);
         var candidate = new RaidApplication
         {
             UserId = modal.User.Id, Nickname = modal.ModalText("nickname").Trim(), Class = Catalog.Classes[index],

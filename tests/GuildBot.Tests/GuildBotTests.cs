@@ -313,40 +313,100 @@ public sealed class StorageTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task CharacterNamesSurviveUpgradeAndAllowOneOffOverrides()
+    public async Task UpgradeKeepsExistingRequestsWithoutRequiringProfiles()
     {
         await using var db = new BotDatabase(Options);
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE CharacterProfiles");
+        await db.Database.ExecuteSqlRawAsync("CREATE TABLE CharacterProfiles (UserId INTEGER PRIMARY KEY, Name TEXT NOT NULL, ChangedAt TEXT NOT NULL)");
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO CharacterProfiles VALUES (42, 'Thrall', CURRENT_TIMESTAMP)");
         db.RankApplications.Add(new RankApplication { UserId = 42, Nickname = "Архив" });
         await db.SaveChangesAsync();
+
         await db.InitializeAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => CharacterNames.ResolveAsync(db, 42, ""));
-        var profile = new CharacterProfile { UserId = 42 };
-        var now = DateTime.UtcNow;
-        profile.SetName("  Громмаш ", now);
-        db.CharacterProfiles.Add(profile);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
         await db.InitializeAsync();
-        Assert.Equal("Запасной", await CharacterNames.ResolveAsync(db, 42, " Запасной "));
-        Assert.Equal("Громмаш", await CharacterNames.ResolveAsync(db, 42, ""));
-        Assert.Null(await CharacterNames.FindAsync(new Factory(Options), 43));
+
         Assert.Equal("Архив", (await db.RankApplications.SingleAsync()).Nickname);
+        Assert.DoesNotContain(db.Model.GetEntityTypes(), entity => entity.GetTableName() == "CharacterProfiles");
     }
 
     [Fact]
-    public void CharacterNameCanBeRetriedWithoutExtendingCooldown()
+    public void RankFormsMatchTheReviewerCard()
     {
-        var profile = new CharacterProfile();
-        var now = DateTime.UtcNow;
-        foreach (var invalid in new[] { " ", "а", "@everyone", "Игрок 1", new string('а', 33) })
-            Assert.Throws<InvalidOperationException>(() => profile.SetName(invalid, now));
-        profile.SetName("Thrall", now);
-        profile.SetName("Thrall", now.AddHours(12));
-        Assert.Throws<InvalidOperationException>(() => profile.SetName("Волджин", now.AddHours(23)));
-        Assert.Equal("Thrall", profile.Name);
-        profile.SetName("Волджин", now.AddDays(1));
-        Assert.Equal("Волджин", profile.Name);
+        foreach (var kind in new[] { RequestKind.Game, RequestKind.DiscordRole })
+        {
+            var game = kind == RequestKind.Game;
+            var form = RankForms.Build(kind);
+            var labels = form.Component.Components.Cast<LabelComponent>().ToArray();
+            var fields = labels.Select(label => Assert.IsType<TextInputComponent>(label.Component)).ToArray();
+            Assert.Equal(game ? "rank:form:game" : "rank:form:discord", form.CustomId);
+            Assert.Equal(game ? new[] { "nickname", "current", "requested", "reason" } : new[] { "nickname", "requested", "reason" },
+                fields.Select(input => input.CustomId));
+            var request = new RankApplication
+            {
+                UserId = 42, Kind = kind, Nickname = "Орк", CurrentRank = game ? RankApplication.Ranks[0] : "",
+                RequestedRank = game ? RankApplication.Ranks[1] : "Автор контента", Reason = "Помогаю гильдии"
+            };
+            request.Validate();
+            var answers = RankForms.Answers(request).Split('\n');
+            Assert.Equal(game ? "**Заявитель** — <@42>" : "**Имя в Discord** — <@42>", answers[0]);
+            var values = game ? new[] { request.Nickname, request.CurrentRank, request.RequestedRank, request.Reason }
+                : new[] { request.Nickname, request.RequestedRank, request.Reason };
+            Assert.Equal(fields.Length + 1, answers.Length);
+            for (var i = 0; i < fields.Length; i++)
+                Assert.Equal($"**{labels[i].Label}** — {values[i]}", answers[i + 1]);
+        }
+    }
+
+    [Fact]
+    public void RankRulesSeparateServerRolesAndPromotions()
+    {
+        var settings = new BotSettings { RegisteredRoleIds = [10, 11], GuestRoleId = 10 };
+        Assert.True(settings.CanApplyFor(RequestKind.DiscordRole, [10]));
+        Assert.False(settings.CanApplyFor(RequestKind.Game, [10]));
+        Assert.False(settings.CanApplyFor(RequestKind.DiscordRole, []));
+        Assert.True(settings.CanApplyFor(RequestKind.Game, [11]));
+        var request = new RankApplication
+        {
+            Kind = RequestKind.Game, UserId = 42, Nickname = "Орк", CurrentRank = RankApplication.Ranks[1],
+            RequestedRank = RankApplication.Ranks[1], Reason = "Помогаю"
+        };
+        Assert.Throws<InvalidOperationException>(request.Validate);
+        request.RequestedRank = RankApplication.Ranks[0];
+        Assert.Throws<InvalidOperationException>(request.Validate);
+        request.RequestedRank = "Модератор";
+        Assert.Throws<InvalidOperationException>(request.Validate);
+        request.RequestedRank = RankApplication.Ranks[2];
+        request.Validate();
+        Assert.Throws<InvalidOperationException>(() => request.Withdraw(43, DateTime.UtcNow));
+        request.Withdraw(42, DateTime.UtcNow);
+        Assert.Equal(RankApplicationStatus.Withdrawn, request.Status);
+        Assert.Throws<InvalidOperationException>(() => request.Take(44));
+        RankApplication.CheckEligibility(request, DateTime.UtcNow);
+    }
+
+    [Fact]
+    public async Task LegacyRequestsAndBothTypesCoexistAfterUpgrade()
+    {
+        await using var db = new BotDatabase(Options);
+        await db.Database.ExecuteSqlRawAsync("DROP INDEX IX_RankApplications_ActiveByKind");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE RankApplications DROP COLUMN Kind");
+        await db.Database.ExecuteSqlRawAsync("CREATE UNIQUE INDEX IX_RankApplications_Active ON RankApplications (UserId) WHERE ClosedAt IS NULL");
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO RankApplications (UserId, Nickname, CurrentRank, RequestedRank, Reason, CreatedAt, Status, Decision, MessageId, CardDirty)
+            VALUES (42, 'Орк', 'Гражданин', 'Гражданин', 'Архив', CURRENT_TIMESTAMP, 0, '', 77, 0)
+            """);
+        await db.InitializeAsync();
+        var legacy = await db.RankApplications.SingleAsync();
+        Assert.Equal(RequestKind.Legacy, legacy.Kind);
+        Assert.Equal(77UL, legacy.MessageId);
+        Assert.Null(legacy.ClosedAt);
+        db.RankApplications.Add(new RankApplication { UserId = 42, Kind = RequestKind.Game });
+        db.RankApplications.Add(new RankApplication { UserId = 42, Kind = RequestKind.DiscordRole });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await db.InitializeAsync();
+        Assert.Equal(3, await db.RankApplications.CountAsync());
+        db.RankApplications.Add(new RankApplication { UserId = 42, Kind = RequestKind.DiscordRole });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
     }
 
     [Fact]
@@ -482,11 +542,19 @@ public sealed class StorageTests : IAsyncLifetime
         using var discord = new DiscordSocketClient();
         var settings = new BotSettings { DataDirectory = _directory };
         var factory = new Factory(Options);
-        var modules = new IDiscordModule[] { new CharacterModule(discord, factory, settings), new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
+        var modules = new IDiscordModule[] { new ComplaintModule(discord, factory, settings, new EvidenceStore(settings, new NoHttp())), new DungeonModule(discord, factory, settings) };
         var commands = modules.SelectMany(m => m.Commands).ToList();
-        Assert.Equal(16, commands.Count);
-        Assert.Contains(commands, command => command.Name.Value == "ник");
-        Assert.DoesNotContain(commands, command => command.Name.Value.StartsWith("повышение"));
+        Assert.Equal(14, commands.Count);
+        Assert.DoesNotContain(commands, command => command.Name.Value is "ник" or "ник-панель");
+        var group = Assert.Single(commands, command => command.Name.Value == "группа");
+        Assert.True(Assert.Single(group.Options.Value, option => option.Name == "ник").IsRequired);
+        Assert.Empty(new RankModule(discord, factory, settings).Commands);
+        var rankModule = new RankModule(discord, factory, new BotSettings
+        {
+            RankEntryChannelId = 10, RankReviewChannelId = 11, RankReviewerRoleIds = [12]
+        });
+        Assert.Equal(new[] { "повышение-панель", "повышение-статус" }, rankModule.Commands.Select(c => c.Name.Value));
+        commands.AddRange(rankModule.Commands);
         Assert.Equal(commands.Count, commands.Select(c => c.Name.Value).Distinct().Count());
     }
 
@@ -519,6 +587,8 @@ public sealed class StorageTests : IAsyncLifetime
         using var discord = new DiscordSocketClient();
         var module = new RaidModule(discord, new Factory(Options), new BotSettings { RaidLeaderRoleId = 1, RaidScheduleChannelId = 2, RaidEntryChannelId = 3, RaidReviewChannelId = 4 });
         Assert.Equal(4, module.Commands.Count);
+        var apply = Assert.Single(module.Commands, command => command.Name.Value == "рейд-заявка");
+        Assert.True(Assert.Single(apply.Options.Value, option => option.Name == "ник").IsRequired);
         Assert.Equal("raid:create-form", RaidForms.Create().CustomId);
         Assert.Equal("raid:form:15:0:Tank", RaidForms.Apply(15, 0, CombatRole.Tank).CustomId);
     }
