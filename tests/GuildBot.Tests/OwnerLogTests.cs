@@ -1,3 +1,5 @@
+using Discord;
+using Discord.WebSocket;
 using Microsoft.Extensions.Logging;
 using System.Text;
 
@@ -13,15 +15,32 @@ public sealed class OwnerLogTests : IDisposable
     [Fact]
     public void OnlyConfiguredGuildOwnerCanDownload()
     {
-        Assert.True(OwnerLogModule.CanRead(1, 1, 5, 5));
-        Assert.False(OwnerLogModule.CanRead(1, 1, 5, 7));
-        Assert.False(OwnerLogModule.CanRead(1, 2, 5, 5));
-        Assert.False(OwnerLogModule.CanRead(1, null, null, 5));
-        Assert.False(OwnerLogModule.CanRead(1, 1, null, 5));
+        Assert.True(OwnerLogModule.CanRead(1, 1, InteractionContextType.Guild, 5, 5));
+        Assert.True(OwnerLogModule.CanRead(1, 1, null, 5, 5));
+        Assert.False(OwnerLogModule.CanRead(1, 1, InteractionContextType.Guild, 5, 7));
+        Assert.False(OwnerLogModule.CanRead(1, 2, InteractionContextType.Guild, 5, 5));
+        Assert.False(OwnerLogModule.CanRead(1, 1, InteractionContextType.Guild, null, 5));
         using var provider = new BotLog(directory, null);
-        var command = Assert.Single(new OwnerLogModule(new BotSettings(), provider).Commands);
+        using var client = new DiscordSocketClient();
+        var command = Assert.Single(new OwnerLogModule(client, new BotSettings(), provider).Commands);
         Assert.Equal("лог", command.Name.Value);
         Assert.Equal("часть", Assert.Single(command.Options.Value).Name);
+    }
+
+    [Fact]
+    public void DirectLogIsLimitedToBotDialogAndConfiguredOwner()
+    {
+        var dm = OwnerLogModule.DirectCommand();
+        Assert.Equal("лог", dm.Name.Value);
+        Assert.Equal("часть", Assert.Single(dm.Options.Value).Name);
+        Assert.Equal(InteractionContextType.BotDm, Assert.Single(dm.ContextTypes.Value));
+        Assert.Equal(ApplicationIntegrationType.GuildInstall, Assert.Single(dm.IntegrationTypes.Value));
+        Assert.True(OwnerLogModule.CanRead(1, null, InteractionContextType.BotDm, 5, 5));
+        Assert.False(OwnerLogModule.CanRead(1, null, InteractionContextType.BotDm, 5, 7));
+        Assert.False(OwnerLogModule.CanRead(1, null, InteractionContextType.BotDm, null, 5));
+        Assert.False(OwnerLogModule.CanRead(1, null, InteractionContextType.PrivateChannel, 5, 5));
+        Assert.False(OwnerLogModule.CanRead(1, null, null, 5, 5));
+        Assert.False(OwnerLogModule.CanRead(1, 1, InteractionContextType.BotDm, 5, 5));
     }
 
     [Fact]

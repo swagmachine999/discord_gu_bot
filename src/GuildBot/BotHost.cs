@@ -87,6 +87,14 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
                 }
             }
             _ready = true;
+            try
+            {
+                await ((IDiscordClient)client).CreateGlobalApplicationCommand(OwnerLogModule.DirectCommand());
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Не удалось зарегистрировать /лог в личных сообщениях.");
+            }
             logger.LogInformation("Бот готов.");
         });
         return Task.CompletedTask;
@@ -98,7 +106,13 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
     }
     private async Task HandleAsync(SocketInteraction interaction)
     {
-        if (interaction.GuildId != settings.GuildId && !(interaction is SocketMessageComponent component && interaction.GuildId == null && (component.Data.CustomId.StartsWith("dungeon:") || component.Data.CustomId.StartsWith("raid:"))))
+        var directLog = interaction is SocketSlashCommand
+        {
+            GuildId: null, CommandName: OwnerLogModule.CommandName, ContextType: InteractionContextType.BotDm
+        };
+        var directButton = interaction is SocketMessageComponent component && interaction.GuildId == null &&
+            (component.Data.CustomId.StartsWith("dungeon:") || component.Data.CustomId.StartsWith("raid:"));
+        if (interaction.GuildId != settings.GuildId && !directButton && !directLog)
             return;
         try
         {
