@@ -5,12 +5,17 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 var builder = Host.CreateApplicationBuilder(args);
 var settings = builder.Configuration.GetSection("Bot").Get<BotSettings>() ?? throw new InvalidOperationException("Настройте секцию Bot.");
 settings.Validate();
 Directory.CreateDirectory(settings.DataDirectory);
+var botLog = new BotLog(settings.DataDirectory, Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN"));
+builder.Logging.AddProvider(botLog);
+builder.Services.AddSingleton(botLog);
 builder.Services.AddSingleton(settings);
+builder.Services.AddSingleton<IDiscordModule, OwnerLogModule>();
 builder.Services.AddSingleton<OperationGate>();
 builder.Services.AddSingleton(new DiscordSocketClient(new DiscordSocketConfig { GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates }));
 builder.Services.AddDbContextFactory<BotDatabase>(options => options.UseSqlite(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(settings.DataDirectory, "guild-bot.db") }.ToString()));

@@ -108,6 +108,11 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
                 return;
             }
             await interaction.EnsureDeferredAsync();
+            if (interaction is SocketSlashCommand { CommandName: OwnerLogModule.CommandName })
+            {
+                await DispatchAsync(interaction);
+                return;
+            }
             await SerializeAsync(() => DispatchAsync(interaction));
         }
         catch (Exception ex)
@@ -121,7 +126,12 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         try
         {
             foreach (var module in modules)
-                if (await module.HandleAsync(interaction)) return;
+            {
+                if (!await module.HandleAsync(interaction)) continue;
+                if (interaction is SocketSlashCommand command)
+                    logger.LogInformation("Обработана команда /{Command}", command.CommandName);
+                return;
+            }
         }
         catch (Exception ex)
         {
