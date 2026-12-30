@@ -28,6 +28,19 @@ public sealed class OwnerLogTests : IDisposable
     }
 
     [Fact]
+    public void TextLogOnlyAcceptsExplicitCommands()
+    {
+        Assert.Equal(1, OwnerLogModule.DirectPart("/лог"));
+        Assert.Equal(1, OwnerLogModule.DirectPart(" /log "));
+        Assert.Equal(2, OwnerLogModule.DirectPart("/лог часть:2"));
+        Assert.Equal(3, OwnerLogModule.DirectPart("/LOG 3"));
+        Assert.Equal(BotLog.FileLimit, OwnerLogModule.DirectPart($"/лог {BotLog.FileLimit}"));
+        foreach (var invalid in new[] { "", "лог", "бот /лог", "/логгер", "/лог 0", "/log -1", "/лог 2 3",
+            "/лог ../../logs", "/лог часть:", "/лог 2147483648", $"/лог {BotLog.FileLimit + 1}" })
+            Assert.Null(OwnerLogModule.DirectPart(invalid));
+    }
+
+    [Fact]
     public void DirectLogIsLimitedToBotDialogAndConfiguredOwner()
     {
         var dm = OwnerLogModule.DirectCommand();

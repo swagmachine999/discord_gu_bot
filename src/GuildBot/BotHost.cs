@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 
 namespace GuildBot;
 
-public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RaidModule raids, RankModule ranks, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
+public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModule> modules, DungeonModule dungeon, ComplaintModule complaints, RaidModule raids, RankModule ranks, OwnerLogModule ownerLog, BotSettings settings, OperationGate gate, ILogger<BotHost> logger) : BackgroundService
 {
     private bool _ready;
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -14,6 +14,12 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("Установите DISCORD_BOT_TOKEN.");
         client.Log += LogDiscordAsync;
         client.Ready += ReadyAsync;
+        client.MessageReceived += message =>
+        {
+            if (message is SocketUserMessage { Channel: SocketDMChannel, Source: MessageSource.User } direct)
+                _ = HandleDirectLogAsync(direct);
+            return Task.CompletedTask;
+        };
         client.InteractionCreated += interaction => { _ = HandleAsync(interaction); return Task.CompletedTask; };
         client.UserVoiceStateUpdated += (user, before, after) =>
         {
@@ -104,6 +110,12 @@ public sealed class BotHost(DiscordSocketClient client, IEnumerable<IDiscordModu
         try { await gate.RunAsync(action); }
         catch (Exception ex) { logger.LogError(ex, "Ошибка обработки события"); }
     }
+    private async Task HandleDirectLogAsync(SocketUserMessage message)
+    {
+        try { await ownerLog.HandleDirectAsync(message); }
+        catch (Exception ex) { logger.LogError(ex, "Ошибка выдачи журнала в личных сообщениях"); }
+    }
+
     private async Task HandleAsync(SocketInteraction interaction)
     {
         var directLog = interaction is SocketSlashCommand
