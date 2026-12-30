@@ -3,28 +3,36 @@ using Discord.WebSocket;
 
 namespace GuildBot;
 
-public sealed class OwnerLogModule(BotSettings settings, BotLog log) : IDiscordModule
+public sealed class OwnerLogModule(DiscordSocketClient client, BotSettings settings, BotLog log) : IDiscordModule
 {
     public const string CommandName = "лог";
 
-    public IReadOnlyList<SlashCommandProperties> Commands { get; } =
-    [
+    private static SlashCommandBuilder Builder() =>
         new SlashCommandBuilder().WithName(CommandName)
             .WithDescription("Скачать журнал бота. Только для владельца сервера")
-            .WithDefaultMemberPermissions(GuildPermission.Administrator)
             .AddOption("часть", ApplicationCommandOptionType.Integer, "1 — свежий файл, 2 — предыдущий и так далее",
-                minValue: 1, maxValue: BotLog.FileLimit)
-            .Build()
-    ];
+                minValue: 1, maxValue: BotLog.FileLimit);
 
-    public static bool CanRead(ulong server, ulong? guild, ulong? owner, ulong user) =>
-        server != 0 && guild == server && user != 0 && user == owner;
+    public IReadOnlyList<SlashCommandProperties> Commands { get; } =
+        [Builder().WithDefaultMemberPermissions(GuildPermission.Administrator).Build()];
+
+    public static SlashCommandProperties DirectCommand() => Builder()
+        .WithIntegrationTypes(ApplicationIntegrationType.GuildInstall)
+        .WithContextTypes(InteractionContextType.BotDm)
+        .Build();
+
+    public static bool CanRead(ulong server, ulong? guild, InteractionContextType? context, ulong? owner, ulong user)
+    {
+        if (server == 0 || user == 0 || user != owner) return false;
+        return guild.HasValue ? guild == server && context is null or InteractionContextType.Guild
+            : context == InteractionContextType.BotDm;
+    }
 
     public async Task<bool> HandleAsync(SocketInteraction interaction)
     {
         if (interaction is not SocketSlashCommand command || command.CommandName != CommandName) return false;
-        var member = command.User as SocketGuildUser;
-        if (!CanRead(settings.GuildId, command.GuildId, member?.Guild.OwnerId, command.User.Id))
+        var owner = client.GetGuild(settings.GuildId)?.OwnerId;
+        if (!CanRead(settings.GuildId, command.GuildId, command.ContextType, owner, command.User.Id))
         {
             await command.ReplyAsync("Журнал доступен только владельцу сервера.");
             return true;
