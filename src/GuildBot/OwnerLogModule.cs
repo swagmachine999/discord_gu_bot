@@ -39,64 +39,27 @@ public sealed class OwnerLogModule(DiscordSocketClient client, BotSettings setti
         }
 
         var part = command.Option("часть") == null ? 1 : command.Number("часть");
-        await SendPartAsync(part, text => command.ReplyAsync(text),
-            (stream, fileName, caption) => command.FollowupWithFileAsync(stream, fileName,
-                ephemeral: true, allowedMentions: AllowedMentions.None, text: caption));
-        return true;
-    }
-
-    public static int? DirectPart(string text)
-    {
-        var parts = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length is < 1 or > 2) return null;
-        if (!parts[0].Equals("/" + CommandName, StringComparison.OrdinalIgnoreCase) &&
-            !parts[0].Equals("/log", StringComparison.OrdinalIgnoreCase)) return null;
-        if (parts.Length == 1) return 1;
-        var number = parts[1];
-        const string prefix = "часть:";
-        if (number.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) number = number[prefix.Length..];
-        return int.TryParse(number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
-            out var part) && part is >= 1 and <= BotLog.FileLimit ? part : null;
-    }
-
-    public async Task HandleDirectAsync(SocketUserMessage message)
-    {
-        if (message.Channel is not SocketDMChannel dm || message.Source != MessageSource.User ||
-            message.Author.IsBot || message.Type != MessageType.Default) return;
-        var part = DirectPart(message.Content);
-        if (part == null) return;
-        var owner = client.GetGuild(settings.GuildId)?.OwnerId;
-        if (!CanRead(settings.GuildId, null, InteractionContextType.BotDm, owner, message.Author.Id))
-        {
-            await dm.SendMessageAsync("Журнал доступен только владельцу сервера.", allowedMentions: AllowedMentions.None);
-            return;
-        }
-
-        await SendPartAsync(part.Value, text => dm.SendMessageAsync(text, allowedMentions: AllowedMentions.None),
-            (stream, fileName, caption) => dm.SendFileAsync(stream, fileName, text: caption, allowedMentions: AllowedMentions.None));
-    }
-
-    private async Task SendPartAsync(int part, Func<string, Task> reply, Func<Stream, string, string, Task> sendFile)
-    {
         try
         {
             var file = log.Read(part);
             if (file == null)
             {
-                await reply("Этой части журнала пока нет. Команда /лог открывает свежую часть.");
-                return;
+                await command.ReplyAsync("Этой части журнала пока нет. Команда /лог открывает свежую часть.");
+                return true;
             }
 
             var (content, name, count) = file.Value;
             using (content)
             {
                 var more = part < count ? $" Предыдущий файл — `/лог часть:{part + 1}`." : "";
-                await sendFile(content, name, $"Журнал бота · часть {part} из {count} · время UTC.{more}");
+                await command.FollowupWithFileAsync(content, name, ephemeral: true, allowedMentions: AllowedMentions.None,
+                    text: $"Журнал бота · часть {part} из {count} · время UTC.{more}");
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            await reply("Не удалось прочитать журнал. Проверьте доступ бота к папке logs.");
+            await command.ReplyAsync("Не удалось прочитать журнал. Проверьте доступ бота к папке logs.");
         }
+        return true;
     }
 }
