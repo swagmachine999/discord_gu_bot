@@ -15,10 +15,9 @@ var botLog = new BotLog(settings.DataDirectory, Environment.GetEnvironmentVariab
 builder.Logging.AddProvider(botLog);
 builder.Services.AddSingleton(botLog);
 builder.Services.AddSingleton(settings);
-builder.Services.AddSingleton<OwnerLogModule>();
-builder.Services.AddSingleton<IDiscordModule>(p => p.GetRequiredService<OwnerLogModule>());
+builder.Services.AddSingleton<IDiscordModule, OwnerLogModule>();
 builder.Services.AddSingleton<OperationGate>();
-builder.Services.AddSingleton(new DiscordSocketClient(new DiscordSocketConfig { GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates | GatewayIntents.DirectMessages }));
+builder.Services.AddSingleton(new DiscordSocketClient(new DiscordSocketConfig { GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates }));
 builder.Services.AddDbContextFactory<BotDatabase>(options => options.UseSqlite(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(settings.DataDirectory, "guild-bot.db") }.ToString()));
 builder.Services.AddHttpClient("evidence").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<EvidenceStore>();
